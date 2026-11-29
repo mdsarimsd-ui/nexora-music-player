@@ -2,6 +2,7 @@ package com.lastwave.app.ui.home
 
 import androidx.compose.foundation.border
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.core.LinearEasing
@@ -536,6 +537,88 @@ internal fun ArtistRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+/**
+ * The "For You" shelf pinned to the top of Home: Nexora's own taste engine
+ * picks from the local listening ledger (ForYouRepository) and shows the
+ * best picks as a horizontally scrolling row of cards. Tapping a card
+ * starts the whole shelf as the play queue from that card.
+ */
+@Composable
+internal fun ForYouShelf(
+    tracks: List<HomeTrack>,
+    onPlay: (Int) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            Icon(
+                Icons.Filled.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "For You",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Based on your listening",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            itemsIndexed(tracks) { index, track ->
+                Column(
+                    Modifier
+                        .width(112.dp)
+                        .clip(ArtworkShape)
+                        .combinedClickable(onClick = { onPlay(index) })
+                        .padding(4.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(104.dp)
+                            .clip(ArtworkShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    ) {
+                        ArtworkImage(
+                            name = track.name,
+                            artist = com.lastwave.app.util.ArtistHelper.primaryArtist(track.artist),
+                            embeddedUrl = track.artworkUrl,
+                            fallbackIcon = Icons.Filled.MusicNote,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        track.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        com.lastwave.app.util.ArtistHelper.primaryArtist(track.artist),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

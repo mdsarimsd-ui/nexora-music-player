@@ -355,6 +355,17 @@ fun HomeScreen(
                     }
                 }
                 val musicPlayer = com.lastwave.app.ui.player.LocalMusicPlayer.current
+val forYouTracks = uiState.forYouTracks
+val forYouQueue = remember(forYouTracks) {
+    forYouTracks.map { track ->
+        com.lastwave.app.playback.PlayableTrack(
+            title = track.name,
+            artist = track.artist,
+            artworkUrl = track.artworkUrl,
+            videoId = track.videoId,
+        )
+    }
+}
                 // Long-press (deep press) on a track row opens the mini tray;
                 // the 3-dot button keeps opening the full menu sheet.
                 var miniTrayRowIndex by remember { mutableStateOf<Int?>(null) }
@@ -380,6 +391,20 @@ fun HomeScreen(
                         ),
                         modifier = Modifier.fillMaxSize(),
                     ) {
+                        // "For You" pinned to the top of the feed: Nexora's own
+                        // taste ranking from the local listening ledger. Hidden
+                        // while the For You tab itself is selected.
+                        if (forYouTracks.isNotEmpty() && uiState.sortMode != HomeSortMode.FOR_YOU) {
+                            item(key = "foryou_shelf", contentType = "foryou_shelf") {
+                                ForYouShelf(tracks = forYouTracks) { index ->
+                                    musicPlayer.playQueue(
+                                        tracks = forYouQueue,
+                                        startIndex = index,
+                                        sourceLabel = "For You",
+                                    )
+                                }
+                            }
+                        }
                         itemsIndexed(
                             rows,
                             key = { index, _ -> rowKeys.getOrNull(index) ?: index.toString() },

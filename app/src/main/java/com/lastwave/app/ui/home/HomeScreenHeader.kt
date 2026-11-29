@@ -384,6 +384,10 @@ internal fun MixHeader(sortMode: HomeSortMode, onSortModeChange: (HomeSortMode) 
                 shadowElevation = 3.dp,
                 modifier = Modifier.padding(vertical = 4.dp),
             ) {
+                SortOption(Icons.Filled.AutoAwesome, "For You", sortMode == HomeSortMode.FOR_YOU) {
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    onSortModeChange(HomeSortMode.FOR_YOU); menuOpen = false
+                }
                 SortOption(Icons.Filled.Schedule, "Recent", sortMode == HomeSortMode.RECENT) {
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     onSortModeChange(HomeSortMode.RECENT); menuOpen = false
@@ -414,6 +418,7 @@ internal fun MixHeader(sortMode: HomeSortMode, onSortModeChange: (HomeSortMode) 
 }
 
 internal fun iconForSortMode(mode: HomeSortMode): androidx.compose.ui.graphics.vector.ImageVector = when (mode) {
+    HomeSortMode.FOR_YOU -> Icons.Filled.AutoAwesome
     HomeSortMode.RECENT -> Icons.Filled.Schedule
     HomeSortMode.MOST_PLAYED -> Icons.Filled.BarChart
     HomeSortMode.TOP_ALBUMS -> Icons.Filled.Album
@@ -429,6 +434,7 @@ internal fun sortModeLabel(mode: HomeSortMode) = when (mode) {
     HomeSortMode.TOP_ARTISTS -> "Top Artists"
     HomeSortMode.LAST_7_DAYS -> "Last 7 Days"
     HomeSortMode.LAST_30_DAYS -> "Last 30 Days"
+    HomeSortMode.FOR_YOU -> "For You"
 }
 
 @Composable

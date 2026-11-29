@@ -52,6 +52,8 @@ data class HomeUiState(
     val topTracksOverall: List<HomeTrack> = emptyList(),
     val topTracks7Days: List<HomeTrack> = emptyList(),
     val topTracks30Days: List<HomeTrack> = emptyList(),
+    /** Nexora's own "For you" ranking from the local listening ledger. */
+    val forYouTracks: List<HomeTrack> = emptyList(),
     /** Top artists / albums podium + genre chips. Last.fm origin when
      *  connected, Room + taste-profile origin in local mode. Empty = hide. */
     val topArtists: List<com.lastwave.app.data.repository.HomeArtistItem> = emptyList(),
@@ -98,6 +100,12 @@ sealed interface HomeRow {
 /** Derives the display list for the current tab — instant, smooth, and accurate. */
 fun HomeUiState.visibleRows(): List<HomeRow> {
     return when (sortMode) {
+        HomeSortMode.FOR_YOU -> {
+            val rows = mutableListOf<HomeRow>()
+            nowPlaying?.let { rows += HomeRow.Track(it, badge = null) }
+            forYouTracks.forEach { rows += HomeRow.Track(it, badge = null) }
+            rows
+        }
         HomeSortMode.RECENT -> {
             val dated = allTracks.filter { it.timestampMillis != null }.sortedByDescending { it.timestampMillis }
             val rows = mutableListOf<HomeRow>()
@@ -220,12 +228,14 @@ private data class RowsKey(
     val topTracks30Days: List<HomeTrack>,
     val topArtists: List<com.lastwave.app.data.repository.HomeArtistItem>,
     val topAlbums: List<com.lastwave.app.data.repository.HomeAlbum>,
+    val forYouTracks: List<HomeTrack>,
 )
 
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val homeRepository: HomeRepository,
+    private val forYouRepository: com.lastwave.app.data.taste.ForYouRepository,
     private val localStatsRepository: com.lastwave.app.data.repository.LocalStatsRepository,
     private val tasteProfileProvider: com.lastwave.app.data.generate.TasteProfileProvider,
     private val sessionPreferences: SessionPreferences,
@@ -307,6 +317,9 @@ class HomeViewModel @Inject constructor(
                 refreshSilently()
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(forYouTracks = forYouRepository.forYou()) }
+        }
         viewModelScope.launch {
             uiState
                 .map {
@@ -319,6 +332,7 @@ class HomeViewModel @Inject constructor(
                         topTracks30Days = it.topTracks30Days,
                         topArtists = it.topArtists,
                         topAlbums = it.topAlbums,
+                        forYouTracks = it.forYouTracks,
                     )
                 }
                 .distinctUntilChanged()
@@ -333,6 +347,7 @@ class HomeViewModel @Inject constructor(
                             topTracks30Days = key.topTracks30Days,
                             topArtists = key.topArtists,
                             topAlbums = key.topAlbums,
+                            forYouTracks = key.forYouTracks,
                         ).visibleRows()
                     }
                     _rows.value = computed
@@ -666,6 +681,7 @@ class HomeViewModel @Inject constructor(
             HomeSortMode.RECENT, HomeSortMode.MOST_PLAYED, HomeSortMode.TOP_ALBUMS, HomeSortMode.TOP_ARTISTS -> "overall"
             HomeSortMode.LAST_7_DAYS -> "7day"
             HomeSortMode.LAST_30_DAYS -> "1month"
+            HomeSortMode.FOR_YOU -> "overall"
         }
         if (!_uiState.value.isLocalStatsMode) {
             preloadTopMeta(target, period)
@@ -682,6 +698,11 @@ class HomeViewModel @Inject constructor(
                 homeRepository.fetchTopTracksForPeriod("1month", 50, username = target).onSuccess { tracks ->
                     _uiState.update { it.copy(topTracks30Days = tracks) }
                 }
+            }
+        }
+        if (mode == HomeSortMode.FOR_YOU && _uiState.value.forYouTracks.isEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                _uiState.update { it.copy(forYouTracks = forYouRepository.forYou()) }
             }
         }
     }

@@ -55,14 +55,14 @@ constexpr float kSoftKneeThreshold = 0.841395141F;
 constexpr float kEqualizerPreLimiterBoostDb = 1.5F;
 constexpr float kClarityMakeupGain = 1.04F;
 constexpr float kClarityStereoWidth = 1.22F;
-constexpr float kAirExciterAmount = 0.18F;
+constexpr float kAirExciterAmount = 0.10F;
 // Studio Master Clarity design gains (dB). Single source for configure()
 // and trim rebuilds; per-stage trims add to these values.
 constexpr double kClarityBassGainDb = 3.2;
 constexpr double kClarityLowMidGainDb = -3.0;
 constexpr double kClarityBoxinessGainDb = -1.4;
-constexpr double kClarityPresenceGainDb = 3.8;
-constexpr double kClarityAirGainDb = 4.8;
+constexpr double kClarityPresenceGainDb = 3.2;
+constexpr double kClarityAirGainDb = 4.0;
 constexpr float kClarityTrimMinDb = -12.0F;
 constexpr float kClarityTrimMaxDb = 12.0F;
 // Native preset trim vectors in header-documented stage order 0..7.
@@ -157,11 +157,11 @@ void DspProcessor::configure(double sampleRate) noexcept {
         kClarityBoxinessGainDb + static_cast<double>(currentClarityTrimsDb_[3]));
     // 5. Vocal presence & instrument detail: articulate 3400 Hz lift
     presenceDetail_ = Biquad::peaking(
-        sampleRate_, 3400.0, 0.85,
+        sampleRate_, 3400.0, 1.00,
         kClarityPresenceGainDb + static_cast<double>(currentClarityTrimsDb_[4]));
     // 6. Silky air shelf: pristine 10.5 kHz high-frequency extension
     airDetail_ = Biquad::highShelf(
-        sampleRate_, 10500.0, 0.85,
+        sampleRate_, 11500.0, 0.80,
         kClarityAirGainDb + static_cast<double>(currentClarityTrimsDb_[5]));
     // 7. Mono-Bass fold: two cascaded 130 Hz highpasses on the Side channel
     // (Linkwitz-Riley style, 24 dB/oct) so the low end locks to center with a
@@ -629,8 +629,8 @@ void DspProcessor::process(
             const float exciterInRight = channelCount == 2
                 ? airExciterFilter_.tick(dryRight, 1)
                 : exciterInLeft;
-            const float excitedLeft = exciterInLeft - (exciterInLeft * exciterInLeft * exciterInLeft * 0.25F);
-            const float excitedRight = exciterInRight - (exciterInRight * exciterInRight * exciterInRight * 0.25F);
+            const float excitedLeft = exciterInLeft - (exciterInLeft * exciterInLeft * exciterInLeft * 0.15F);
+            const float excitedRight = exciterInRight - (exciterInRight * exciterInRight * exciterInRight * 0.15F);
             wetLeft += excitedLeft * clarityExciterAmount_;
             wetRight += excitedRight * clarityExciterAmount_;
 

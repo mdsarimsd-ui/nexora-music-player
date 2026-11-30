@@ -120,8 +120,8 @@ class SpatializationStage {
             val buf = combBuf[c]
             val idx = combIdx[c]
             val y = buf[idx]
-            combStore[c] += 0.30f * (y - combStore[c])
-            buf[idx] = input + combStore[c] * 0.78f
+            combStore[c] += 0.25f * (y - combStore[c])
+            buf[idx] = input + combStore[c] * 0.70f
             combIdx[c] = (idx + 1) % combDelay[c]
             sum += y
         }

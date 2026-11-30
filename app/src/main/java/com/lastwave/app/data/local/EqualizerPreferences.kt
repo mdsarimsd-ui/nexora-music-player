@@ -29,12 +29,19 @@ const val EQ_MAX_GAIN_DB = 8f
 fun applyListeningComfort(gainsDb: FloatArray): FloatArray {
     val comfortDb = floatArrayOf(
         0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f,   // 25 Hz .. 1 kHz: untouched
-        -0.3f, -0.6f, -1.0f, -1.4f, -0.8f, -0.3f, // 1.6K, 2.5K, 4K, 6.3K, 10K, 16K
+        -0.4f, -0.9f, -1.5f, -1.8f, -1.2f, -0.7f, // 1.6K, 2.5K, 4K, 6.3K, 10K, 16K
     )
     if (gainsDb.size != comfortDb.size) return gainsDb
     return FloatArray(gainsDb.size) { index ->
         val gain = gainsDb[index]
-        if (gain.isFinite()) (gain + comfortDb[index]).coerceIn(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB) else 0f
+        if (!gain.isFinite()) 0f
+        else {
+            // Treble bands ride an extra taming slope: harshness grows with
+            // how far a band is pushed, so a +6 dB lift carries about 0.6 dB
+            // more comfort dip than a gentle nudge. Bass and mids are untouched.
+            val boostScaled = if (index >= 9) -gain.coerceAtLeast(0f) * 0.10f else 0f
+            (gain + comfortDb[index] + boostScaled).coerceIn(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB)
+        }
     }
 }
 

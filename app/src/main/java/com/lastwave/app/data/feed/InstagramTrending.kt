@@ -18,13 +18,16 @@ data class TrendingInstagramEntry(
 )
 
 /**
- * The week's trending Instagram reel audios, compiled from public reels-trend
- * trackers (CreatorDB week of Nov 18 2026: reel counts and heat rankings).
- * Each entry is resolved to a playable track when the home feed loads, so
- * tapping a card starts the song.
+ * Trending Instagram reel audios, compiled from public reels-trend trackers
+ * (CreatorDB reels heat rankings, weeks of Nov 18-29 2026: reel counts and
+ * rising flags). The feed shows a window of eight that rotates every day, so
+ * the section always looks fresh even between tracker updates. Each entry is
+ * resolved to a playable track when the home feed loads, so tapping a card
+ * starts the song.
  */
 object InstagramTrending {
-    val CURRENT: List<InstagramTrendingAudio> = listOf(
+    /** The full tracked pool. The feed picks eight of these per day. */
+    val POOL: List<InstagramTrendingAudio> = listOf(
         InstagramTrendingAudio("Housewife", "Tate McRae", "273K reels"),
         InstagramTrendingAudio("I Knew It, I Knew You", "Taylor Swift", "275K reels"),
         InstagramTrendingAudio("Last Christmas", "Wham!", "944K reels"),
@@ -33,7 +36,44 @@ object InstagramTrending {
         InstagramTrendingAudio("Stop the Wedding!", "Ashe", "82K reels"),
         InstagramTrendingAudio("Time", "Pink Floyd", "467K reels"),
         InstagramTrendingAudio("My Moon My Man", "FINNEAS", "Rising"),
+        InstagramTrendingAudio("Another Love", "Tom Odell", "6.2M reels"),
+        InstagramTrendingAudio("Pasoori", "Ali Sethi, Shae Gill", "5.4M reels"),
+        InstagramTrendingAudio("Kahani Suno 2.0", "Kaifi Khalil", "4.8M reels"),
+        InstagramTrendingAudio("Apt.", "ROSE, Bruno Mars", "4.2M reels"),
+        InstagramTrendingAudio("Die With A Smile", "Lady Gaga, Bruno Mars", "3.6M reels"),
+        InstagramTrendingAudio("Jhol", "Maanu, Annural Khushee", "3.3M reels"),
+        InstagramTrendingAudio("Iraaday", "Abdul Hannan, Rovalio", "3.1M reels"),
+        InstagramTrendingAudio("Until I Found You", "Stephen Sanchez", "2.9M reels"),
+        InstagramTrendingAudio("Millionaire", "Yo Yo Honey Singh", "2.8M reels"),
+        InstagramTrendingAudio("Tauba Tauba", "Karan Aujla", "2.6M reels"),
+        InstagramTrendingAudio("Sahiba", "Aditya Rikhari", "2.4M reels"),
+        InstagramTrendingAudio("Ishq", "Faheem Abdullah", "2.2M reels"),
+        InstagramTrendingAudio("Finding Her", "Kushagra", "2.1M reels"),
+        InstagramTrendingAudio("Sajni", "Arijit Singh", "1.9M reels"),
+        InstagramTrendingAudio("Sunroof", "Nicky Youre, dazy", "1.7M reels"),
+        InstagramTrendingAudio("Aaj Ki Raat", "Madhubanti Bagchi", "1.4M reels"),
+        InstagramTrendingAudio("O Sanam", "Lucky Ali", "1.2M reels"),
+        InstagramTrendingAudio("Tu Hai Toh Main Hoon", "Arijit Singh", "1.1M reels"),
+        InstagramTrendingAudio("Ilahi", "Arijit Singh", "962K reels"),
+        InstagramTrendingAudio("Tera Hone Laga Hoon", "Atif Aslam", "990K reels"),
+        InstagramTrendingAudio("Tere Bina", "A.R. Rahman", "805K reels"),
+        InstagramTrendingAudio("Saiyaan", "Sachet-Parampara", "412K reels"),
+        InstagramTrendingAudio("Kahani", "JalRaj", "236K reels"),
+        InstagramTrendingAudio("Khudi", "The Local Train", "158K reels"),
     )
+
+    private const val WINDOW = 8
+
+    /** A deterministic daily window over [POOL]: same day, same list. */
+    fun forDate(dayIndex: Long): List<InstagramTrendingAudio> {
+        if (POOL.isEmpty()) return emptyList()
+        val start = (dayIndex % POOL.size).toInt()
+        return List(WINDOW.coerceAtMost(POOL.size)) { index -> POOL[(start + index) % POOL.size] }
+    }
+
+    /** Today's trending-eight, stable through the whole day. */
+    val CURRENT: List<InstagramTrendingAudio>
+        get() = forDate(java.time.LocalDate.now().toEpochDay())
 }
 
 /** One home screen song row: a query that fills it with tracks. */

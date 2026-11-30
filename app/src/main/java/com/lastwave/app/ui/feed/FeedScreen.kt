@@ -698,7 +698,11 @@ fun FeedScreen(
                         }
                     })
                     val (pinned, unpinned) = sorted.partition { it in pinnedHomeSections }
-                    val ordered = pinned + unpinned
+                    // "Based on Your Listening" leads the feed: whatever the
+                    // saved section order says, the personal picks section sits
+                    // at the very top of the list (hidden sections never got
+                    // this far, so nothing is overridden for them).
+                    val ordered = (listOf("for_you") + pinned + unpinned).distinct()
                     val available = ordered.filter { key ->
                         when {
                             key == "your_playlists" -> savedPlaylists.isNotEmpty()

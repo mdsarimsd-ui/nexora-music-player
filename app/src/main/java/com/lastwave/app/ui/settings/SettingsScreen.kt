@@ -129,6 +129,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -389,6 +390,7 @@ fun SettingsScreen(
     onOpenStorage: () -> Unit = {},
     onOpenModules: () -> Unit = {},
     onOpenHomeSections: () -> Unit = {},
+    onOpenHomeTabs: () -> Unit = {},
     onOpenExcludedSongs: () -> Unit = {},
     onOpenYouTubeImport: () -> Unit = {},
     onOpenYouTubeLogin: () -> Unit = {},
@@ -2106,7 +2108,7 @@ fun SettingsScreen(
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 SectionLabel("Home & Organization")
-                                SettingsGroup(rowCount = 2) { index, position ->
+                                SettingsGroup(rowCount = 3) { index, position ->
                                     when (index) {
                                         0 -> SettingsActionCard(
                                             icon = Icons.Filled.Dashboard,
@@ -2122,6 +2124,16 @@ fun SettingsScreen(
                                             onClick = onOpenHomeSections,
                                             position = position,
                                             isHighlighted = (highlightedSettingId == "library.home_sections"),
+                                        )
+                                        1 -> SettingsActionCard(
+                                            icon = Icons.Filled.SwapVert,
+                                            iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            title = stringResource(R.string.settings_home_tabs),
+                                            subtitle = stringResource(R.string.home_tabs_subtitle),
+                                            onClick = onOpenHomeTabs,
+                                            position = position,
+                                            isHighlighted = (highlightedSettingId == "library.home_tabs"),
                                         )
                                         else -> SettingsActionCard(
                                             icon = Icons.Filled.Block,

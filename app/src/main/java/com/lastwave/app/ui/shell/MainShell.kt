@@ -266,7 +266,21 @@ fun MainShell(
     onReturnToHome: () -> Boolean = { false },
     mainShellViewModel: MainShellViewModel = hiltViewModel(),
 ) {
-    val tabs = MainTab.entries
+    val settings by mainShellViewModel.settings.collectAsStateWithLifecycle(initialValue = null)
+    // Bottom tabs are user-orderable (Settings > Home & Organization > Tabs):
+    // the saved FEED/QUEUE/PLAYLISTS order reorders both the pager and the
+    // dock; unknown names fall back to the default order for the leftovers.
+    val savedTabOrder = settings?.homeTabsOrder
+    val tabs = remember(savedTabOrder) {
+        val defaults = MainTab.entries.toList()
+        if (savedTabOrder.isNullOrEmpty()) {
+            defaults
+        } else {
+            val byName = MainTab.entries.associateBy { it.name }
+            val ordered = savedTabOrder.mapNotNull { byName[it.trim().uppercase()] }.distinct()
+            ordered + defaults.filter { it !in ordered }
+        }
+    }
     val pagerState = rememberPagerState(pageCount = { tabs.size })
     val feedTapEvents = remember { kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val scope = rememberCoroutineScope()
@@ -295,7 +309,6 @@ fun MainShell(
     var showCustomTimerDialog by remember { mutableStateOf(false) }
     var customDurationText by remember { mutableStateOf("") }
     val ytConnection by mainShellViewModel.ytConnection.collectAsStateWithLifecycle()
-    val settings by mainShellViewModel.settings.collectAsStateWithLifecycle(initialValue = null)
     var promptDismissedThisSession by rememberSaveable { mutableStateOf(false) }
     var joinSupportDismissedThisSession by rememberSaveable { mutableStateOf(false) }
 

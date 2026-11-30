@@ -29,6 +29,7 @@ sealed class Screen(val route: String) {
     data object Downloads : Screen("downloads")
     data object ProviderModules : Screen("provider_modules")
     data object HomeSections : Screen("home_sections")
+    data object HomeTabs : Screen("home_tabs")
     data object ExcludedSongs : Screen("excluded_songs")
     data object YouTubeImport : Screen("youtube_import")
     data object YouTubeLogin : Screen("youtube_login")

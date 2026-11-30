@@ -269,6 +269,8 @@ data class MiscSettings(
     val ytMusicSectionsOrder: List<String> = emptyList(),
     /** Universal custom order of Home screen sections (internal and YouTube Music). */
     val homeSectionsOrder: List<String> = emptyList(),
+    /** Custom bottom-tab order (MainTab names: FEED, QUEUE, PLAYLISTS). */
+    val homeTabsOrder: List<String> = emptyList(),
     /** Pinned Home screen section IDs. */
     val pinnedHomeSections: Set<String> = emptySet(),
     /** When true, Animated Album Canvas motion video loops are displayed. */
@@ -505,6 +507,7 @@ class SettingsPreferences @Inject constructor(
         val YT_MUSIC_HIDDEN_SECTIONS = stringSetPreferencesKey("lw_yt_music_hidden_sections")
         val YT_MUSIC_SECTIONS_ORDER = stringPreferencesKey("lw_yt_music_sections_order")
         val HOME_SECTIONS_ORDER = stringPreferencesKey("lw_home_sections_order")
+        val HOME_TABS_ORDER = stringPreferencesKey("lw_home_tabs_order")
         val PINNED_HOME_SECTIONS = stringSetPreferencesKey("lw_pinned_home_sections")
         val ADDON_URL = stringPreferencesKey("lw_addon_url")
         val ADDON_NAME = stringPreferencesKey("lw_addon_name")
@@ -621,6 +624,7 @@ class SettingsPreferences @Inject constructor(
                 ytMusicHiddenSections = p.readSafely(Keys.YT_MUSIC_HIDDEN_SECTIONS) ?: emptySet(),
                 ytMusicSectionsOrder = p.readSafely(Keys.YT_MUSIC_SECTIONS_ORDER)?.split("|||")?.filter { it.isNotBlank() } ?: emptyList(),
                 homeSectionsOrder = p.readSafely(Keys.HOME_SECTIONS_ORDER)?.split("|||")?.filter { it.isNotBlank() } ?: emptyList(),
+                homeTabsOrder = p.readSafely(Keys.HOME_TABS_ORDER)?.split("|||")?.filter { it.isNotBlank() } ?: emptyList(),
                 pinnedHomeSections = p.readSafely(Keys.PINNED_HOME_SECTIONS) ?: emptySet(),
                 addonUrl = primaryAddon?.url ?: legacyUrl,
                 addonName = primaryAddon?.name ?: legacyName,
@@ -1157,6 +1161,17 @@ class SettingsPreferences @Inject constructor(
             prefs[Keys.HIDDEN_HOME_SECTIONS] = inApp
             prefs[Keys.YT_MUSIC_HIDDEN_SECTIONS] = yt
             prefs[Keys.PINNED_HOME_SECTIONS] = pinned
+        }
+    }
+
+    /** Saves the bottom-tab order (MainTab names). An empty list resets to the default. */
+    suspend fun setHomeTabsOrder(order: List<String>) {
+        dataStore.edit { prefs ->
+            if (order.isEmpty()) {
+                prefs.remove(Keys.HOME_TABS_ORDER)
+            } else {
+                prefs[Keys.HOME_TABS_ORDER] = order.joinToString("|||")
+            }
         }
     }
 

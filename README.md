@@ -68,7 +68,10 @@
 
 ## Support the developer
 
-Nexora is free and open source. If it earns its place on your home screen, you can support development over UPI: **9112270039@fam** (Sarim Siddiqui).
+Nexora is free and open source. If it earns its place on your home screen, you can support development:
+
+- **GitHub Sponsors** (card, monthly or one-time): https://github.com/sponsors/mdsarimsd-ui
+- **UPI**: **9112270039@fam** (Sarim Siddiqui)
 
 ## Overview
 

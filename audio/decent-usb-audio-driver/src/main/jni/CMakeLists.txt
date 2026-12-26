@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.22.1)
 project("decent_usb_audio" C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
+add_link_options("-Wl,-z,max-page-size=16384")
 
 # USB isochronous driver only. Nexora keeps its own Media3 FLAC decoder;
 # the decent NativeAudioEngine / libFLAC path is not built.

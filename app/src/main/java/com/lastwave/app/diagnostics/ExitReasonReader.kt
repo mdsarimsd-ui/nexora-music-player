@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import androidx.annotation.RequiresApi
 
 /**
  * Reports process deaths that leave no Java stack trace behind.
@@ -58,6 +59,7 @@ object ExitReasonReader {
     }
 
     /** Maps an exit reason to a [CrashType], or null when it was a normal exit. */
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun typeFor(reason: Int): CrashType? = when (reason) {
         ApplicationExitInfo.REASON_CRASH_NATIVE -> CrashType.NATIVE_CRASH
         ApplicationExitInfo.REASON_LOW_MEMORY -> CrashType.LOW_MEMORY
@@ -69,6 +71,7 @@ object ExitReasonReader {
         else -> null
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun describe(exit: ApplicationExitInfo): String = buildString {
         appendLine("Reason      : ${exit.reason} (${reasonName(exit.reason)})")
         appendLine("Timestamp   : ${exit.timestamp}")
@@ -91,6 +94,7 @@ object ExitReasonReader {
      * sometimes carries the same text and sometimes carries nothing; either
      * way the report says which one happened.
      */
+    @RequiresApi(Build.VERSION_CODES.R)
     private fun readSystemTrace(exit: ApplicationExitInfo): String? = runCatching {
         if (exit.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
             // A native crash's trace is a binary protobuf tombstone: decode it.

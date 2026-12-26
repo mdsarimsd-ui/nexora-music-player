@@ -2,6 +2,8 @@ package com.lastwave.app.data.ai
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
@@ -24,11 +26,13 @@ import javax.inject.Singleton
  * per-provider base URL covers them. The key travels only to that provider.
  */
 @Singleton
-class OpenAiCompatClient @Inject constructor() {
+class OpenAiCompatClient @Inject constructor(
+    sharedOkHttpClient: OkHttpClient,
+) {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val client = OkHttpClient.Builder()
+    private val client = sharedOkHttpClient.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .build()
@@ -40,9 +44,16 @@ class OpenAiCompatClient @Inject constructor() {
         systemInstruction: String,
         prompt: String,
     ): Result<String> = withContext(Dispatchers.IO) {
+        if (apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("No AI API key set"))
+        }
+        val safeModel = model.trim()
+        if (safeModel.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("AI model name cannot be blank"))
+        }
         try {
             val payload = buildJsonObject {
-                put("model", model)
+                put("model", safeModel)
                 put("max_tokens", 2048)
                 put("temperature", 0.8)
                 put("messages", buildJsonArray {
@@ -57,7 +68,7 @@ class OpenAiCompatClient @Inject constructor() {
                 })
             }
             val request = Request.Builder()
-                .url("$baseUrl/chat/completions")
+                .url("${baseUrl.trimEnd('/')}/chat/completions")
                 .header("Authorization", "Bearer $apiKey")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
@@ -65,8 +76,9 @@ class OpenAiCompatClient @Inject constructor() {
             client.newCall(request).execute().use { response ->
                 val bodyText = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
+                    val safeDetail = LogcatRedactor.redact(bodyText).replace(Regex("\\s+"), " ").trim().take(MAX_ERROR_CHARS)
                     return@use Result.failure(
-                        IllegalStateException("AI error ${response.code}: ${bodyText.take(300)}"),
+                        IllegalStateException("AI error ${response.code}: $safeDetail"),
                     )
                 }
                 val root = json.parseToJsonElement(bodyText).jsonObject
@@ -81,8 +93,13 @@ class OpenAiCompatClient @Inject constructor() {
                 }
             }
         } catch (error: Exception) {
-            Log.w("AiOpenAiCompat", "request failed", error)
+            currentCoroutineContext().ensureActive()
+            Log.w("AiOpenAiCompat", "request failed: ${error.javaClass.simpleName}")
             Result.failure(error)
         }
+    }
+
+    private companion object {
+        const val MAX_ERROR_CHARS = 240
     }
 }

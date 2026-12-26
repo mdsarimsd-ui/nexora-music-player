@@ -6,12 +6,13 @@ For any UI or visual work, also read [DESIGN.md](DESIGN.md).
 ## 0. App overview
 
 Nexora is a native Android YouTube Music client written in Kotlin and Jetpack
-Compose (`com.lastwave.app`, version `5.2.1` / code `33`). Alongside YouTube
+Compose (`com.lastwave.app`, version `5.7.38` / code `85`). Alongside YouTube
 Music browsing and streaming, it includes offline downloads, local device audio,
 Spotify imports/Canvas, Last.fm scrobbling and stats, podcasts, Listen Together
 (`jam`), Discord Rich Presence, Google Cast, Android Auto, Glance home-screen
 widgets, and a C++/Oboe audiophile audio pipeline (parametric EQ, AutoEQ,
-Automix transitions, lossless addons, and Bit-Perfect USB DAC output).
+Automix transitions, BS2B headphone crossfeed, Clarity profiles, lossless addons,
+and Bit-Perfect USB DAC output).
 
 ### Modules and build
 
@@ -33,8 +34,8 @@ Automix transitions, lossless addons, and Bit-Perfect USB DAC output).
 - **Stream resolution:** NewPipe Extractor + local InnerTube API, with
   `innertubex` (`runtimeOnly`, Ktor OkHttp/CIO) invoked via reflection for
   playback resolution.
-- **Playback & native audio:** Media3 ExoPlayer `1.2.1` (OkHttp, HLS, DASH) +
-  Jellyfin `media3-ffmpeg-decoder:1.2.1+1`, `androidx.media:media:1.7.0`
+- **Playback & native audio:** Media3 ExoPlayer `1.9.0` (OkHttp, HLS, DASH) +
+  Jellyfin `media3-ffmpeg-decoder:1.9.0+1`, `androidx.media:media:1.7.0`
   (`MediaBrowserServiceCompat` / `MediaSessionCompat`), Google Oboe `1.10.0`,
   and C++20 JNI (`app/src/main/cpp/`, 16 KB page-aligned) bundling `libsoxr`
   `0.1.3`, `DspProcessor`, `ParametricEq`, `DirectOutputStream`, and `automix/`.
@@ -126,8 +127,10 @@ If the user says "don't build", do not run Gradle. Verify by reading the code.
   `Notification.Builder.setColorized` (26) has crashed Android 7 before.
 - **vivo build** (`-PvivoOrigin=true`) ships as package `com.tencent.qqmusic`. Do not
   assume `context.packageName == "com.lastwave.app"`.
-- **Native libs must be 16 KB-aligned.** `libffmpegJNI.so` (media3-ffmpeg-decoder
-  1.2.1+1) is not, so FFmpeg is gated by `FfmpegCompat.isUsable`.
+- **Native libs must be 16 KB-aligned.** Both C++ JNI libraries (`liblastwave_audio.so`,
+  `libdecent_usb_audio.so`, `liboboe.so`) and `media3-ffmpeg-decoder:1.9.0+1`
+  (`libffmpegJNI.so`) align `LOAD` segments to `0x4000` (16 KB), so
+  `FfmpegCompat.isUsable` is `true`.
 - **InnerTubeX is called by reflection** (`InnerTubeXStreamExtractor`) because its
   Kotlin metadata is newer than the app's. Implement its interfaces with
   `java.lang.reflect.Proxy`, keep argument masks in sync with the library version.

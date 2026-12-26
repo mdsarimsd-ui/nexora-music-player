@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">心情与流派</string>
+    <string name="moods_open_all">浏览所有心情与流派</string>
+    <string name="moods_load_failed">无法加载此页面，请重试。</string>
+    <string name="moods_empty">暂无内容，请稍后再试。</string>
+    <string name="moods_retry">重试</string>
+    <string name="moods_loading">正在加载心情与流派</string>
+</resources>

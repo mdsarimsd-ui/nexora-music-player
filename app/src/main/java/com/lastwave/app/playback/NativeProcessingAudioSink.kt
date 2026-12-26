@@ -215,6 +215,10 @@ class NativeProcessingAudioSink(
     )
 
     var onConfiguredFormat: ((sampleRateHz: Int, pcmEncoding: Int, channelCount: Int) -> Unit)? = null
+    /** Notified whenever the sink enters or leaves a direct route that bypasses DspProcessor. */
+    var onDirectEqRouteChanged: ((Boolean) -> Unit)? = null
+    private var lastReportedDirectEqRoute: Boolean? = null
+    private var ditherState: Int = 0x6D2B79F5
     var bitDepthHintProvider: (() -> Int?)? = null
 
     override fun setListener(listener: AudioSink.Listener) {
@@ -674,12 +678,17 @@ class NativeProcessingAudioSink(
                 }
             }
         }
+        val directEqRoute = isDirectEqRoute()
+        if (directEqRoute != lastReportedDirectEqRoute) {
+            lastReportedDirectEqRoute = directEqRoute
+            onDirectEqRouteChanged?.invoke(directEqRoute)
+        }
         // A copy in flight stays the routed buffer until consumed, even if the
         // route or the EQ changes meanwhile: the delegate requires the same
         // object on every retry.
         val routed = when {
             eqCopySource === buffer -> eqCopy ?: buffer
-            !isDirectEqRoute() -> buffer
+            !directEqRoute -> buffer
             buffer.isReadOnly -> if (com.lastwave.app.playback.eq.ParametricEqNative.isEngaged()) {
                 copyForEq(buffer).also {
                     directEq.process(it)
@@ -832,7 +841,22 @@ class NativeProcessingAudioSink(
         return activeDelegate.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
     }
 
-    private fun scalePcmInPlace(
+    internal fun nextTpdfDither(): Double {
+        // Deterministic xorshift32 yielding triangular PDF noise in (-1.0, +1.0) LSB (variance 1/6 LSB^2).
+        var x = ditherState
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        val u1 = (x.toLong() and 0xFFFFFFFFL) / 4294967296.0
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        val u2 = (x.toLong() and 0xFFFFFFFFL) / 4294967296.0
+        ditherState = x
+        return u1 - u2
+    }
+
+    internal fun scalePcmInPlace(
         buffer: ByteBuffer,
         startPos: Int,
         endPos: Int,
@@ -843,7 +867,7 @@ class NativeProcessingAudioSink(
         val originalOrder = buffer.order()
         try {
             buffer.order(ByteOrder.LITTLE_ENDIAN)
-            if (gain <= 0f) {
+            if (gain <= 0f || !gain.isFinite()) {
                 var pos = startPos
                 while (pos < endPos) {
                     buffer.put(pos, 0.toByte())
@@ -852,14 +876,13 @@ class NativeProcessingAudioSink(
                 return
             }
 
+            val gainD = gain.toDouble()
             when (media3Encoding) {
                 C.ENCODING_PCM_16BIT -> {
                     var pos = startPos
                     while (pos + 1 < endPos) {
-                        // Linear like the other encodings: the old tanh "soft clip"
-                        // cost ~0.4 dB everywhere and up to 2.2 dB on peaks.
-                        val scaled = kotlin.math.round(buffer.getShort(pos) * gain).toInt()
-                        buffer.putShort(pos, scaled.coerceIn(-32768, 32767).toShort())
+                        val scaled = Math.round(buffer.getShort(pos) * gainD + nextTpdfDither())
+                        buffer.putShort(pos, scaled.coerceIn(-32768L, 32767L).toShort())
                         pos += 2
                     }
                 }
@@ -870,7 +893,7 @@ class NativeProcessingAudioSink(
                         val b2 = buffer.get(pos + 1).toInt() and 0xFF
                         val b3 = buffer.get(pos + 2).toInt()
                         val sample = (b1 or (b2 shl 8) or (b3 shl 16))
-                        val scaled = (sample * gain.toDouble()).toLong()
+                        val scaled = Math.round(sample * gainD + nextTpdfDither())
                             .coerceIn(-8388608L, 8388607L).toInt()
                         buffer.put(pos, scaled.toByte())
                         buffer.put(pos + 1, (scaled shr 8).toByte())
@@ -882,7 +905,7 @@ class NativeProcessingAudioSink(
                     var pos = startPos
                     while (pos + 3 < endPos) {
                         val sample = buffer.getInt(pos)
-                        val scaled = (sample * gain.toDouble()).toLong()
+                        val scaled = Math.round(sample * gainD)
                             .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())
                         buffer.putInt(pos, scaled.toInt())
                         pos += 4
@@ -891,7 +914,9 @@ class NativeProcessingAudioSink(
                 C.ENCODING_PCM_FLOAT -> {
                     var pos = startPos
                     while (pos + 3 < endPos) {
-                        buffer.putFloat(pos, (buffer.getFloat(pos) * gain).coerceIn(-1f, 1f))
+                        val sample = buffer.getFloat(pos)
+                        val out = if (sample.isFinite()) (sample * gain).coerceIn(-1f, 1f) else 0f
+                        buffer.putFloat(pos, out)
                         pos += 4
                     }
                 }
@@ -951,10 +976,9 @@ class NativeProcessingAudioSink(
     }
 
     /**
-     * Final soft-knee limiter at the very end of the DSP chain. Boost stages
-     * no longer clamp internally, so peaks that exceed full scale are bent
-     * here instead of being hard-clipped by the DAC, which was the harsh
-     * crackle on every kick when bass or EQ boosts were on.
+     * Final C2-continuous soft limiter at the end of the DSP chain, matching
+     * native `SoftLimiter.h` (`T = 0.90`, `C = 0.9885531` = -0.1 dBFS).
+     * Strictly monotonic, strictly `< 1.0`, and maps NaN/Inf to 0.
      */
     private fun softLimit(output: ByteBuffer) {
         val originalOrder = output.order()
@@ -963,12 +987,7 @@ class NativeProcessingAudioSink(
             var p = output.position()
             val limit = output.limit()
             while (p + Float.SIZE_BYTES <= limit) {
-                val x = output.getFloat(p)
-                if (x > 0.95f || x < -0.95f) {
-                    val a = kotlin.math.abs(x)
-                    val bent = 0.95f + (a - 0.95f) / (1f + (a - 0.95f) * 12f)
-                    output.putFloat(p, kotlin.math.sign(x) * bent)
-                }
+                output.putFloat(p, softLimitSample(output.getFloat(p)))
                 p += Float.SIZE_BYTES
             }
         } finally {
@@ -1682,6 +1701,9 @@ class NativeProcessingAudioSink(
         enhancedDelegate.setOutputStreamOffsetUs(outputStreamOffsetUs)
         fallbackDelegate.setOutputStreamOffsetUs(outputStreamOffsetUs)
     }
+
+    override fun getAudioTrackBufferSizeUs(): Long =
+        if (usbExclusive || internalActive) C.TIME_UNSET else activeDelegate.audioTrackBufferSizeUs
 
     override fun enableTunnelingV21() {
         enhancedDelegate.enableTunnelingV21()

@@ -460,6 +460,56 @@ object SettingsSearchIndex {
                     type = EntryType.TOGGLE,
                 )
             )
+            add(
+                SettingsEntry(
+                    id = "audio.clarity_preset",
+                    title = "Clarity Output Profile",
+                    subtitle = "Choose Reference, Speaker, Headphone, or DAC clarity contour",
+                    keywords = listOf(
+                        "clarity preset", "clarity profile", "reference", "speaker", "headphone",
+                        "dac", "tuning", "studio clarity"
+                    ),
+                    icon = Icons.Filled.Tune,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.AUDIO,
+                    section = "Output & Loudness",
+                    type = EntryType.ACTION,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "audio.clarity_atmos_bypass",
+                    title = "Clarity Spatial Bypass",
+                    subtitle = "Suspend Studio Master Clarity on multichannel / Dolby Atmos tracks",
+                    keywords = listOf(
+                        "clarity bypass", "atmos", "dolby", "spatial bypass", "multichannel"
+                    ),
+                    icon = Icons.Filled.VolumeUp,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
+                    parentTab = SettingsTab.AUDIO,
+                    section = "Output & Loudness",
+                    type = EntryType.TOGGLE,
+                )
+            )
+            add(
+                SettingsEntry(
+                    id = "audio.headphone_crossfeed",
+                    title = "Headphone Crossfeed (BS2B)",
+                    subtitle = "Natural Bauer speaker-like soundstage (700 Hz / 4.5 dB)",
+                    keywords = listOf(
+                        "crossfeed", "bs2b", "bauer", "headphone", "soundstage", "ear fatigue",
+                        "stereo", "hearing comfort"
+                    ),
+                    icon = Icons.Filled.GraphicEq,
+                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    parentTab = SettingsTab.AUDIO,
+                    section = "Output & Loudness",
+                    type = EntryType.TOGGLE,
+                )
+            )
 
             // ==========================================
             // TAB: APPEARANCE & VISUALS

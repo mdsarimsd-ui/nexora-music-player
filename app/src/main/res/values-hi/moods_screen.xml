@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">मूड और शैलियाँ</string>
+    <string name="moods_open_all">सभी मूड और शैलियाँ देखें</string>
+    <string name="moods_load_failed">यह पेज लोड नहीं हो सका। पुनः प्रयास करें।</string>
+    <string name="moods_empty">अभी यहाँ कुछ नहीं है। बाद में पुनः प्रयास करें।</string>
+    <string name="moods_retry">पुनः प्रयास करें</string>
+    <string name="moods_loading">मूड और शैलियाँ लोड हो रही हैं</string>
+</resources>

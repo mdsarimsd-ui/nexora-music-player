@@ -102,9 +102,8 @@ class HomeRepository @Inject constructor(
                         innerTube.findBestMatchOrNull(track.name, track.artist)?.let {
                             track.copy(videoId = it.videoId)
                         }
-                    } catch (cancellation: kotlinx.coroutines.CancellationException) {
-                        throw cancellation
                     } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
                         null
                     }
                 }
@@ -161,7 +160,9 @@ class HomeRepository @Inject constructor(
                 d.invokeOnCompletion { inFlightRecent.remove(cacheKey, d) }
             }
         }
-        return deferred.await()
+        val result = deferred.await()
+        currentCoroutineContext().ensureActive()
+        return result
     }
 
     private suspend fun fetchRecentTracksInternal(
@@ -230,6 +231,7 @@ class HomeRepository @Inject constructor(
             )
         }
     } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
         Result.failure(e)
     }
 
@@ -247,7 +249,9 @@ class HomeRepository @Inject constructor(
                 d.invokeOnCompletion { inFlightStats.remove(cacheKey, d) }
             }
         }
-        return deferred.await()
+        val result = deferred.await()
+        currentCoroutineContext().ensureActive()
+        return result
     }
 
     private suspend fun fetchStatsInternal(
@@ -368,6 +372,7 @@ class HomeRepository @Inject constructor(
             }
         }
     } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
         Result.failure(e)
     }
 
@@ -411,6 +416,7 @@ class HomeRepository @Inject constructor(
         }
         Result.success(tracks)
     } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
         Result.failure(e)
     }
 
@@ -474,6 +480,7 @@ class HomeRepository @Inject constructor(
         }
         Result.success(artists)
     } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
         Result.failure(e)
     }
 
@@ -531,6 +538,7 @@ class HomeRepository @Inject constructor(
             Result.success(albums)
         }
     } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
         Result.failure(e)
     }
 
@@ -556,6 +564,7 @@ class HomeRepository @Inject constructor(
             }
         }
         val result = deferred.await()
+        currentCoroutineContext().ensureActive()
         if (result.isSuccess) {
             cachedInitialData = cacheKey to result.getOrThrow()
             cachedInitialDataTimestamp = System.currentTimeMillis()
@@ -602,6 +611,7 @@ class HomeRepository @Inject constructor(
             }
         }
     } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
         Result.failure(e)
     }
 
@@ -626,6 +636,7 @@ class HomeRepository @Inject constructor(
         }
         Result.success(parsed.friends?.user.orEmpty())
     } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
         Result.failure(e)
     }
 }

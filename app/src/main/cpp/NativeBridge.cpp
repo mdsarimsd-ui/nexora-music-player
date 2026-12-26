@@ -231,6 +231,39 @@ Java_com_lastwave_app_playback_NativeAudioEngine_nativeSetEqualizer(
     engine->setEqualizer(enabled == JNI_TRUE, gains.data(), gains.size());
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_lastwave_app_playback_NativeAudioEngine_nativeSetEqualizerPreampDb(
+    JNIEnv*,
+    jobject,
+    jlong handle,
+    jfloat preampDb) {
+    if (auto* engine = fromHandle(handle); engine != nullptr) {
+        engine->setEqualizerPreampDb(preampDb);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lastwave_app_playback_NativeAudioEngine_nativeSetCrossfeedEnabled(
+    JNIEnv*,
+    jobject,
+    jlong handle,
+    jboolean enabled) {
+    if (auto* engine = fromHandle(handle); engine != nullptr) {
+        engine->setCrossfeedEnabled(enabled == JNI_TRUE);
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lastwave_app_playback_NativeAudioEngine_nativeSetCrossfeedSpatialBypass(
+    JNIEnv*,
+    jobject,
+    jlong handle,
+    jboolean bypass) {
+    if (auto* engine = fromHandle(handle); engine != nullptr) {
+        engine->setCrossfeedSpatialBypass(bypass == JNI_TRUE);
+    }
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_lastwave_app_playback_NativeAudioEngine_nativeConfigureMediaProcessor(
     JNIEnv*,

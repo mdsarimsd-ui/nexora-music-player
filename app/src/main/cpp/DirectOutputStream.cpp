@@ -118,7 +118,8 @@ inline float readFloat(const std::uint8_t* p) noexcept {
 
 template <typename T>
 inline T clampRound(double value, double lo, double hi) noexcept {
-    return static_cast<T>(std::lround(std::clamp(value, lo, hi)));
+    if (!std::isfinite(value)) return static_cast<T>(0);
+    return static_cast<T>(std::llround(std::clamp(value, lo, hi)));
 }
 
 void writeSample(std::uint8_t* out,
@@ -131,13 +132,16 @@ void writeSample(std::uint8_t* out,
             float v = inFloat
                 ? readFloat(in)
                 : static_cast<float>(static_cast<double>(readInt(in, inEncoding)) / 2147483648.0);
+            if (!std::isfinite(v)) v = 0.0F;
             std::memcpy(out, &v, sizeof(v));
             break;
         }
         case kDirectI32: {
-            std::int32_t v = inFloat
-                ? static_cast<std::int32_t>(std::clamp(
-                    static_cast<double>(readFloat(in)) * 2147483648.0, -2147483648.0, 2147483647.0))
+            const std::int32_t v = inFloat
+                ? clampRound<std::int32_t>(
+                    static_cast<double>(readFloat(in)) * 2147483648.0,
+                    -2147483648.0,
+                    2147483647.0)
                 : readInt(in, inEncoding);
             std::memcpy(out, &v, sizeof(v));
             break;
@@ -264,7 +268,13 @@ std::int32_t DirectOutputStream::open(std::int32_t sampleRate,
         mmapUsed_ = oboe::OboeExtensions::isMMapUsed(opened.get());
         const auto ringBytes = static_cast<std::size_t>(
             static_cast<std::int64_t>(sampleRate) * kRingMillis / 1000 * bytesPerFrame_);
-        ring_ = std::make_unique<LockFreeRingBuffer<std::uint8_t>>(ringBytes);
+        auto newRing = std::make_shared<LockFreeRingBuffer<std::uint8_t>>(ringBytes);
+        {
+            std::lock_guard<std::mutex> ringGuard(ringMutex_);
+            ring_ = newRing;
+        }
+        activeRing_.store(newRing.get(), std::memory_order_release);
+        activeBytesPerFrame_.store(bytesPerFrame_, std::memory_order_release);
         consumedFrames_.store(0, std::memory_order_release);
         underruns_.store(0, std::memory_order_release);
         flushRequested_.store(false, std::memory_order_release);
@@ -289,16 +299,21 @@ void DirectOutputStream::close() noexcept {
 void DirectOutputStream::closeLocked() noexcept {
     alive_.store(false, std::memory_order_release);
     started_.store(false, std::memory_order_release);
+    activeRing_.store(nullptr, std::memory_order_release);
+    activeBytesPerFrame_.store(0, std::memory_order_release);
     if (stream_ != nullptr) {
         // AAudio close() stops the stream and waits for any running callback.
         (void) stream_->close();
         stream_.reset();
     }
-    ring_.reset();
-    sampleRate_ = 0;
-    channelCount_ = 0;
-    encoding_ = -1;
-    bytesPerFrame_ = 0;
+    {
+        std::lock_guard<std::mutex> ringGuard(ringMutex_);
+        ring_.reset();
+        sampleRate_ = 0;
+        channelCount_ = 0;
+        encoding_ = -1;
+        bytesPerFrame_ = 0;
+    }
     deviceId_ = 0;
     deviceBufferFrames_ = 0;
     mmapUsed_ = false;
@@ -326,12 +341,26 @@ bool DirectOutputStream::pause() noexcept {
     const auto result = stream_->pause(kStateTimeoutNanos);
     started_.store(false, std::memory_order_release);
     hasDeliveredAudio_.store(false, std::memory_order_release);
+    if (result == oboe::Result::OK &&
+        flushRequested_.exchange(false, std::memory_order_acq_rel)) {
+        std::shared_ptr<LockFreeRingBuffer<std::uint8_t>> localRing;
+        {
+            std::lock_guard<std::mutex> ringGuard(ringMutex_);
+            localRing = ring_;
+        }
+        if (localRing != nullptr) localRing->clear();
+    }
     return result == oboe::Result::OK;
 }
 
 void DirectOutputStream::flush() noexcept {
     std::lock_guard<std::mutex> guard(lock_);
-    if (ring_ == nullptr) return;
+    std::shared_ptr<LockFreeRingBuffer<std::uint8_t>> localRing;
+    {
+        std::lock_guard<std::mutex> ringGuard(ringMutex_);
+        localRing = ring_;
+    }
+    if (localRing == nullptr) return;
     hasDeliveredAudio_.store(false, std::memory_order_release);
     // started_ is only ever true while stream_ is open (see start()/closeLocked()).
     if (started_.load(std::memory_order_acquire)) {
@@ -341,7 +370,7 @@ void DirectOutputStream::flush() noexcept {
         flushRequested_.store(true, std::memory_order_release);
         return;
     }
-    ring_->clear();
+    localRing->clear();
     flushRequested_.store(false, std::memory_order_release);
     if (stream_ != nullptr) {
         (void) stream_->requestFlush();
@@ -355,54 +384,70 @@ std::int32_t DirectOutputStream::write(const std::uint8_t* data,
     if (data == nullptr || frames <= 0) return 0;
     if (!alive_.load(std::memory_order_acquire)) return 0;
     if (flushRequested_.load(std::memory_order_acquire)) return 0;
-    auto* ring = ring_.get();
-    if (ring == nullptr || bytesPerFrame_ <= 0) return 0;
+    std::shared_ptr<LockFreeRingBuffer<std::uint8_t>> localRing;
+    std::int32_t outEncoding = -1;
+    std::int32_t outChannels = 0;
+    std::int32_t outBytesPerFrame = 0;
+    {
+        std::lock_guard<std::mutex> ringGuard(ringMutex_);
+        localRing = ring_;
+        outEncoding = encoding_;
+        outChannels = channelCount_;
+        outBytesPerFrame = bytesPerFrame_;
+    }
+    if (localRing == nullptr || outBytesPerFrame <= 0) return 0;
     const auto inBytesPerSample = bytesPerSample(inputEncoding);
-    if (inBytesPerSample == 0 || inputChannels < 1 || inputChannels > channelCount_) return 0;
-    if (inputChannels != channelCount_ && !(inputChannels == 1 && channelCount_ == 2)) return 0;
+    if (inBytesPerSample == 0 || inputChannels < 1 || inputChannels > outChannels) return 0;
+    if (inputChannels != outChannels && !(inputChannels == 1 && outChannels == 2)) return 0;
 
     const auto writableFrames = static_cast<std::int32_t>(
-        ring->availableToWrite() / static_cast<std::size_t>(bytesPerFrame_));
+        localRing->availableToWrite() / static_cast<std::size_t>(outBytesPerFrame));
     const auto count = std::min(frames, writableFrames);
     if (count <= 0) return 0;
 
-    if (inputEncoding == encoding_ && inputChannels == channelCount_) {
-        const auto bytes = static_cast<std::size_t>(count) * static_cast<std::size_t>(bytesPerFrame_);
-        ring->write(data, bytes);
+    if (inputEncoding == outEncoding && inputChannels == outChannels) {
+        const auto bytes = static_cast<std::size_t>(count) * static_cast<std::size_t>(outBytesPerFrame);
+        localRing->write(data, bytes);
         return count;
     }
 
     // Wire-format conversion (only the path Kotlin declared to the user).
     thread_local std::vector<std::uint8_t> scratch;
-    const auto outBytes = static_cast<std::size_t>(count) * static_cast<std::size_t>(bytesPerFrame_);
+    const auto outBytes = static_cast<std::size_t>(count) * static_cast<std::size_t>(outBytesPerFrame);
     if (scratch.size() < outBytes) scratch.resize(outBytes);
-    const auto outSample = bytesPerSample(encoding_);
+    const auto outSample = bytesPerSample(outEncoding);
     const auto inFrameBytes = inBytesPerSample * inputChannels;
     for (std::int32_t frame = 0; frame < count; ++frame) {
         const auto* inFrame = data + static_cast<std::size_t>(frame) * static_cast<std::size_t>(inFrameBytes);
-        auto* outFrame = scratch.data() + static_cast<std::size_t>(frame) * static_cast<std::size_t>(bytesPerFrame_);
-        for (std::int32_t ch = 0; ch < channelCount_; ++ch) {
+        auto* outFrame = scratch.data() + static_cast<std::size_t>(frame) * static_cast<std::size_t>(outBytesPerFrame);
+        for (std::int32_t ch = 0; ch < outChannels; ++ch) {
             const auto inCh = inputChannels == 1 ? 0 : ch;
-            writeSample(outFrame + ch * outSample, encoding_,
+            writeSample(outFrame + ch * outSample, outEncoding,
                         inFrame + inCh * inBytesPerSample, inputEncoding);
         }
     }
-    ring->write(scratch.data(), outBytes);
+    localRing->write(scratch.data(), outBytes);
     return count;
 }
 
 std::int64_t DirectOutputStream::bufferedFrames() const noexcept {
-    auto* ring = ring_.get();
-    if (ring == nullptr || bytesPerFrame_ <= 0) return 0;
-    return static_cast<std::int64_t>(ring->availableToRead() / static_cast<std::size_t>(bytesPerFrame_));
+    std::shared_ptr<LockFreeRingBuffer<std::uint8_t>> localRing;
+    std::int32_t bpf = 0;
+    {
+        std::lock_guard<std::mutex> ringGuard(ringMutex_);
+        localRing = ring_;
+        bpf = bytesPerFrame_;
+    }
+    if (localRing == nullptr || bpf <= 0) return 0;
+    return static_cast<std::int64_t>(localRing->availableToRead() / static_cast<std::size_t>(bpf));
 }
 
 oboe::DataCallbackResult DirectOutputStream::onAudioReady(oboe::AudioStream*,
                                                           void* audioData,
                                                           std::int32_t numFrames) {
     auto* out = static_cast<std::uint8_t*>(audioData);
-    auto* ring = ring_.get();
-    const auto bpf = bytesPerFrame_;
+    auto* ring = activeRing_.load(std::memory_order_acquire);
+    const auto bpf = activeBytesPerFrame_.load(std::memory_order_acquire);
     if (out == nullptr || numFrames <= 0 || bpf <= 0) return oboe::DataCallbackResult::Continue;
     const auto wanted = static_cast<std::size_t>(numFrames) * static_cast<std::size_t>(bpf);
     if (ring == nullptr) {

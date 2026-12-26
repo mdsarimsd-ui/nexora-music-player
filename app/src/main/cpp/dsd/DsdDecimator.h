@@ -54,14 +54,14 @@ public:
     [[nodiscard]] std::int32_t decimationFactor() const noexcept { return decimationFactor_; }
 
 private:
-    static constexpr std::size_t kLutGroupsPer16x = 16;  // 16 bytes = 128 taps at DSD64
+    static constexpr std::size_t kLutGroupsPer16x = 48;  // 48 bytes = 384 taps at DSD64 (16x)
     static constexpr float kSacdGain = 1.65f;            // Nominal +4.35 dB compensating SACD 50% mod depth
 
     std::int32_t channelCount_{2};
     std::int32_t decimationFactor_{16};
     bool lsbFirst_{true};
     std::size_t stepBytes_{2};
-    std::size_t filterBytes_{16};
+    std::size_t filterBytes_{kLutGroupsPer16x};
 
     // Row-major [filterBytes_][256]: LUT contributions indexed chronologically
     // from oldest byte (group 0) to newest byte (filterBytes_ - 1).

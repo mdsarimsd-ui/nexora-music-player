@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Humeurs et genres</string>
+    <string name="moods_open_all">Parcourir toutes les humeurs et genres</string>
+    <string name="moods_load_failed">Impossible de charger cette page. Réessayez.</string>
+    <string name="moods_empty">Rien ici pour le moment. Réessayez plus tard.</string>
+    <string name="moods_retry">Réessayer</string>
+    <string name="moods_loading">Chargement des humeurs et genres</string>
+</resources>

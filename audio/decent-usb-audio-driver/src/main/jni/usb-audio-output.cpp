@@ -15,10 +15,12 @@
 #include <jni.h>
 #include <android/log.h>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <unistd.h>
 #include <time.h>
@@ -37,7 +39,39 @@
 
 // ── Float → PCM conversion ──────────────────────────────────────────
 
-static inline float clampf(float v) { return v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v); }
+static inline float clampf(float v) {
+    if (!std::isfinite(v)) return 0.0f;
+    return v > 1.0f ? 1.0f : (v < -1.0f ? -1.0f : v);
+}
+
+static inline uint32_t nextXorShift32(uint32_t &state) {
+    uint32_t x = state == 0U ? 0x6D2B79F5U : state;
+    x ^= x << 13U;
+    x ^= x >> 17U;
+    x ^= x << 5U;
+    state = x;
+    return x;
+}
+
+static inline double tpdfDitherLsb(uint32_t &state) {
+    constexpr double kInv24 = 1.0 / 16777216.0;
+    const double u1 = static_cast<double>(nextXorShift32(state) >> 8U) * kInv24 - 0.5;
+    const double u2 = static_cast<double>(nextXorShift32(state) >> 8U) * kInv24 - 0.5;
+    return u1 + u2;
+}
+
+static bool ensureBufferCapacity(uint8_t *&buf, int32_t &capacity, int32_t neededBytes) {
+    if (neededBytes <= 0) return false;
+    if (buf != nullptr && capacity >= neededBytes) return true;
+    auto *resized = static_cast<uint8_t *>(realloc(buf, static_cast<size_t>(neededBytes)));
+    if (!resized) {
+        LOGE("ensureBufferCapacity: OOM allocating %d bytes", neededBytes);
+        return false;
+    }
+    buf = resized;
+    capacity = neededBytes;
+    return true;
+}
 
 // Bit-perfect float→int conversion matching FFmpeg's libswresample normalization.
 // FFmpeg normalizes: int / 2^N (e.g., int16 / 32768.0).
@@ -47,23 +81,25 @@ static inline float clampf(float v) { return v > 1.0f ? 1.0f : (v < -1.0f ? -1.0
 // Clamp after scaling to handle the asymmetry: -1.0 × 32768 = -32768 (valid min),
 // but +1.0 × 32768 = 32768 (exceeds max 32767, needs clamping).
 
-static void convertFloatToInt16(const float *src, uint8_t *dst, int n) {
+static void convertFloatToInt16(const float *src, uint8_t *dst, int n, uint32_t &ditherState) {
     auto *out = reinterpret_cast<int16_t *>(dst);
     for (int i = 0; i < n; i++) {
-        float s = clampf(src[i]) * 32768.0f;
-        long v = std::lrintf(s);
-        if (v > 32767L) v = 32767L;
-        if (v < -32768L) v = -32768L;
+        double s = static_cast<double>(clampf(src[i])) * 32768.0 + tpdfDitherLsb(ditherState);
+        long long v = std::llround(s);
+        if (v > 32767LL) v = 32767LL;
+        if (v < -32768LL) v = -32768LL;
         out[i] = static_cast<int16_t>(v);
     }
 }
-static void convertFloatToInt24(const float *src, uint8_t *dst, int n) {
+static void convertFloatToInt24(const float *src, uint8_t *dst, int n, uint32_t &ditherState) {
     for (int i = 0; i < n; i++) {
-        float s = clampf(src[i]) * 8388608.0f;
-        long v = std::lrintf(s);
-        if (v > 8388607L) v = 8388607L;
-        if (v < -8388608L) v = -8388608L;
-        dst[i*3] = v & 0xFF; dst[i*3+1] = (v>>8) & 0xFF; dst[i*3+2] = (v>>16) & 0xFF;
+        double s = static_cast<double>(clampf(src[i])) * 8388608.0 + tpdfDitherLsb(ditherState);
+        long long v = std::llround(s);
+        if (v > 8388607LL) v = 8388607LL;
+        if (v < -8388608LL) v = -8388608LL;
+        dst[i*3] = static_cast<uint8_t>(v & 0xFF);
+        dst[i*3+1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+        dst[i*3+2] = static_cast<uint8_t>((v >> 16) & 0xFF);
     }
 }
 static void convertFloatToInt32(const float *src, uint8_t *dst, int n) {
@@ -71,7 +107,7 @@ static void convertFloatToInt32(const float *src, uint8_t *dst, int n) {
     for (int i = 0; i < n; i++) {
         // Use double: float32 can't represent 2147483648.0 exactly (needs 31 bits,
         // float32 has 24-bit mantissa). Double has 53-bit mantissa — sufficient.
-        double s = (double)clampf(src[i]) * 2147483648.0;
+        double s = static_cast<double>(clampf(src[i])) * 2147483648.0;
         long long v = std::llround(s);
         if (v > 2147483647LL) v = 2147483647LL;
         if (v < -2147483648LL) v = -2147483648LL;
@@ -179,13 +215,13 @@ static bool submitFeedbackUrb(UsbAudioContext *ctx) {
  * Process a completed feedback URB: parse the DAC's clock rate and
  * update calibratedFpmf for real-time clock tracking.
  */
-static int64_t g_feedbackCount = 0;
+static std::atomic<int64_t> g_feedbackCount{0};
 
 static void handleFeedbackCompletion(UsbAudioContext *ctx) {
     ctx->feedbackInFlight = false;
-    g_feedbackCount++;
+    const int64_t fbCount = g_feedbackCount.fetch_add(1, std::memory_order_relaxed) + 1;
 
-    if (ctx->feedbackUrb->iso_frame_desc[0].actual_length >=
+    if (ctx->sampleRate > 0 && ctx->feedbackUrb->iso_frame_desc[0].actual_length >=
             static_cast<unsigned>(ctx->feedbackPacketSize)) {
         uint8_t *fb = ctx->feedbackBuffer;
         uint32_t raw = fb[0] | (fb[1] << 8) | (fb[2] << 16);
@@ -202,9 +238,9 @@ static void handleFeedbackCompletion(UsbAudioContext *ctx) {
         if (newFpmf > nominal * 0.99 && newFpmf < nominal * 1.01) {
             ctx->calibratedFpmf = newFpmf;
             // Log only every 10000th feedback — logging in the audio path is expensive
-            if (g_feedbackCount % 10000 == 0) {
+            if (fbCount % 10000 == 0) {
                 LOGI("Feedback #%lld: fpmf=%.4f (%.1f Hz)",
-                     (long long)g_feedbackCount, newFpmf, newFpmf * 8000.0);
+                     (long long)fbCount, newFpmf, newFpmf * 8000.0);
             }
         }
     }
@@ -410,6 +446,10 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioCreate(
         JNIEnv *, jobject, jint fd, jint ifId, jint epOut, jint epFb,
         jint rate, jint ch, jint bits, jint maxPkt, jint dataInterval,
         jint feedbackPacketSize, jint feedbackInterval, jboolean continuousFeedback) {
+    if (rate <= 0 || ch <= 0 || ch > 8 || (bits != 16 && bits != 24 && bits != 32)) {
+        LOGE("Create: invalid audio format rate=%d ch=%d bits=%d", rate, ch, bits);
+        return 0;
+    }
     const int usbSpeed = ioctl(fd, USBDEVFS_GET_SPEED, 0);
     if (usbSpeed != USB_SPEED_FULL && usbSpeed != USB_SPEED_HIGH &&
         usbSpeed != USB_SPEED_SUPER && usbSpeed != USB_SPEED_SUPER_PLUS) {
@@ -442,6 +482,9 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioCreate(
     ctx->running.store(false);
     ctx->transferBuffer = nullptr;
     ctx->transferBufferCapacity = 0;
+    ctx->mergeBuffer = nullptr;
+    ctx->mergeBufferCapacity = 0;
+    ctx->ditherState = 0x6D2B79F5U;
     ctx->framesWritten = 0;
     ctx->interfaceClaimed = true;
     ctx->submitIdx = 0;
@@ -458,12 +501,14 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioCreate(
     ctx->continuousFeedback = continuousFeedback == JNI_TRUE && epFb > 0;
     memset(ctx->feedbackBuffer, 0, sizeof(ctx->feedbackBuffer));
 
-    if (!allocRing(ctx)) {
-        delete ctx;
-        return 0;
-    }
-
-    if (!allocFeedbackUrb(ctx)) {
+    constexpr int32_t kInitialIoBufferBytes = 65536;
+    if (!allocRing(ctx) ||
+        !allocFeedbackUrb(ctx) ||
+        !ensureBufferCapacity(ctx->transferBuffer, ctx->transferBufferCapacity, kInitialIoBufferBytes) ||
+        !ensureBufferCapacity(ctx->mergeBuffer, ctx->mergeBufferCapacity, kInitialIoBufferBytes)) {
+        free(ctx->mergeBuffer);
+        free(ctx->transferBuffer);
+        free(ctx->feedbackUrb);
         freeRing(ctx);
         delete ctx;
         return 0;
@@ -489,7 +534,7 @@ JNIEXPORT jboolean JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioSetSampleRate(
         JNIEnv *, jobject, jlong h, jint rate, jint csId) {
     auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx) return JNI_FALSE;
+    if (!ctx || rate <= 0) return JNI_FALSE;
     ctx->sampleRate = rate;
     return JNI_TRUE;
 }
@@ -498,7 +543,9 @@ JNIEXPORT jboolean JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioStart(
         JNIEnv *, jobject, jlong h) {
     auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx) return JNI_FALSE;
+    if (!ctx || ctx->sampleRate <= 0 || ctx->channelCount <= 0 || ctx->bytesPerFrame <= 0) {
+        return JNI_FALSE;
+    }
     ctx->running.store(true);
     ctx->framesWritten = 0;
     ctx->submitIdx = 0;
@@ -524,31 +571,33 @@ JNIEXPORT void JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWrite(
         JNIEnv *env, jobject, jlong h, jfloatArray pcm) {
     auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx || !ctx->running.load()) return;
+    if (!ctx || !ctx->running.load() || !pcm) return;
+    if (ctx->channelCount <= 0 || ctx->bytesPerSample <= 0 || ctx->sampleRate <= 0) return;
 
     jint totalSamples = env->GetArrayLength(pcm);
-    if (totalSamples <= 0) return;
+    if (totalSamples <= 0 || totalSamples > std::numeric_limits<int32_t>::max() / ctx->bytesPerSample) {
+        return;
+    }
     int totalFrames = totalSamples / ctx->channelCount;
     int totalBytes = totalSamples * ctx->bytesPerSample;
+    if (totalFrames <= 0 || totalBytes <= 0) return;
 
-    // Resize transfer buffer if needed
-    if (!ctx->transferBuffer || ctx->transferBufferCapacity < totalBytes) {
-        free(ctx->transferBuffer);
-        ctx->transferBuffer = (uint8_t *)malloc(totalBytes);
-        ctx->transferBufferCapacity = totalBytes;
+    if (!ensureBufferCapacity(ctx->transferBuffer, ctx->transferBufferCapacity, totalBytes)) {
+        ctx->running.store(false);
+        return;
     }
 
     struct timespec writeStart, writeEnd;
     clock_gettime(CLOCK_MONOTONIC, &writeStart);
-    static long writeCallCount = 0;
-    writeCallCount++;
+    static std::atomic<long> writeCallCount{0};
+    const long callCount = writeCallCount.fetch_add(1, std::memory_order_relaxed) + 1;
 
     // Convert float PCM to target bit depth
     jfloat *f = env->GetFloatArrayElements(pcm, nullptr);
     if (!f) return;
     switch (ctx->bitDepth) {
-        case 16: convertFloatToInt16(f, ctx->transferBuffer, totalSamples); break;
-        case 24: convertFloatToInt24(f, ctx->transferBuffer, totalSamples); break;
+        case 16: convertFloatToInt16(f, ctx->transferBuffer, totalSamples, ctx->ditherState); break;
+        case 24: convertFloatToInt24(f, ctx->transferBuffer, totalSamples, ctx->ditherState); break;
         case 32: convertFloatToInt32(f, ctx->transferBuffer, totalSamples); break;
         default: env->ReleaseFloatArrayElements(pcm, f, JNI_ABORT); return;
     }
@@ -569,9 +618,9 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWrite(
     // than twice the block's own duration plus 20ms) or a periodic heartbeat.
     const long blockUs = ctx->sampleRate > 0
             ? static_cast<long>((int64_t)totalFrames * 1000000LL / ctx->sampleRate) : 0L;
-    if (writeUs > blockUs * 2 + 20000L || writeCallCount % 2000 == 0) {
+    if (writeUs > blockUs * 2 + 20000L || callCount % 2000 == 0) {
         LOGI("nativeWrite #%ld: %d samples, %ldus (%.1fms), inflight=%d",
-             writeCallCount, totalSamples, writeUs, writeUs / 1000.0, ctx->urbsInFlight);
+             callCount, totalSamples, writeUs, writeUs / 1000.0, ctx->urbsInFlight);
     }
 
     // Periodic logging (~once per second)
@@ -659,6 +708,9 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioDestroy(
     }
     ctx->feedbackUrb = nullptr;
     free(ctx->transferBuffer);
+    ctx->transferBuffer = nullptr;
+    free(ctx->mergeBuffer);
+    ctx->mergeBuffer = nullptr;
     LOGI("Destroy: %lld frames total", (long long)ctx->framesWritten);
     delete ctx;
 }
@@ -759,31 +811,49 @@ void padInt24ToInt32(const uint8_t *src, uint8_t *dst, int numSamples) {
     }
 }
 
-// 32-bit → 24-bit packed (3 bytes/sample)
-void packInt32ToInt24(const uint8_t *src, uint8_t *dst, int numSamples) {
-    // Take the top 3 of 4 bytes (standard 32→24 truncation, equivalent to >>8).
+// 32-bit → 24-bit packed (3 bytes/sample) with rounding + TPDF dither
+static void packInt32ToInt24(const uint8_t *src, uint8_t *dst, int numSamples, uint32_t &ditherState) {
+    // Take the top 3 of 4 bytes (standard 32→24 scale, equivalent to /256).
     // Do NOT sniff for "right-aligned 24-bit" and take the low 3 bytes: that
     // discards the MSB of a full-scale 32-bit sample and swings level wildly.
     for (int i = 0; i < numSamples; i++) {
-        dst[i * 3]     = src[i * 4 + 1];
-        dst[i * 3 + 1] = src[i * 4 + 2];
-        dst[i * 3 + 2] = src[i * 4 + 3];
+        int32_t s32 = 0;
+        std::memcpy(&s32, src + i * 4, sizeof(s32));
+        long long v = std::llround(static_cast<double>(s32) / 256.0 + tpdfDitherLsb(ditherState));
+        if (v > 8388607LL) v = 8388607LL;
+        if (v < -8388608LL) v = -8388608LL;
+        dst[i * 3]     = static_cast<uint8_t>(v & 0xFF);
+        dst[i * 3 + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+        dst[i * 3 + 2] = static_cast<uint8_t>((v >> 16) & 0xFF);
     }
 }
 
-// 24-bit packed → 16-bit (for 16-bit-only DACs)
-void packInt24ToInt16(const uint8_t *src, uint8_t *dst, int numSamples) {
+// 24-bit packed → 16-bit (for 16-bit-only DACs) with rounding + TPDF dither
+static void packInt24ToInt16(const uint8_t *src, uint8_t *dst, int numSamples, uint32_t &ditherState) {
+    auto *out = reinterpret_cast<int16_t *>(dst);
     for (int i = 0; i < numSamples; i++) {
-        dst[i * 2]     = src[i * 3 + 1];
-        dst[i * 2 + 1] = src[i * 3 + 2];
+        uint32_t u = static_cast<uint32_t>(src[i * 3]) |
+                     (static_cast<uint32_t>(src[i * 3 + 1]) << 8U) |
+                     (static_cast<uint32_t>(src[i * 3 + 2]) << 16U);
+        if (u & 0x800000U) u |= 0xFF000000U;
+        const int32_t s24 = static_cast<int32_t>(u);
+        long long v = std::llround(static_cast<double>(s24) / 256.0 + tpdfDitherLsb(ditherState));
+        if (v > 32767LL) v = 32767LL;
+        if (v < -32768LL) v = -32768LL;
+        out[i] = static_cast<int16_t>(v);
     }
 }
 
-// 32-bit → 16-bit (for 16-bit-only DACs)
-void packInt32ToInt16(const uint8_t *src, uint8_t *dst, int numSamples) {
+// 32-bit → 16-bit (for 16-bit-only DACs) with rounding + TPDF dither
+static void packInt32ToInt16(const uint8_t *src, uint8_t *dst, int numSamples, uint32_t &ditherState) {
+    auto *out = reinterpret_cast<int16_t *>(dst);
     for (int i = 0; i < numSamples; i++) {
-        dst[i * 2]     = src[i * 4 + 2];
-        dst[i * 2 + 1] = src[i * 4 + 3];
+        int32_t s32 = 0;
+        std::memcpy(&s32, src + i * 4, sizeof(s32));
+        long long v = std::llround(static_cast<double>(s32) / 65536.0 + tpdfDitherLsb(ditherState));
+        if (v > 32767LL) v = 32767LL;
+        if (v < -32768LL) v = -32768LL;
+        out[i] = static_cast<int16_t>(v);
     }
 }
 
@@ -794,24 +864,35 @@ void packInt32ToInt16(const uint8_t *src, uint8_t *dst, int numSamples) {
  * Used by both nativeUsbAudioWrite (float path) and nativeUsbAudioWriteRaw.
  */
 void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalBytes) {
+    if (!ctx || !pcmData || totalBytes <= 0 || ctx->bytesPerFrame <= 0) return;
+
     // Prepend any residual bytes from the previous call to avoid
     // micro-discontinuities (pops) at buffer boundaries.
     const uint8_t *data = pcmData;
     int dataLen = totalBytes;
-    uint8_t *mergedBuf = nullptr;
 
     if (ctx->residualBytes > 0 && totalBytes > 0) {
-        dataLen = ctx->residualBytes + totalBytes;
-        mergedBuf = (uint8_t *)malloc(dataLen);
-        if (mergedBuf) {
-            memcpy(mergedBuf, ctx->residualBuffer, ctx->residualBytes);
-            memcpy(mergedBuf + ctx->residualBytes, pcmData, totalBytes);
-            data = mergedBuf;
+        if (ctx->residualBytes > std::numeric_limits<int32_t>::max() - totalBytes) {
+            LOGE("submitPcmToUrbs: residual merge overflow (%d + %d)", ctx->residualBytes, totalBytes);
+            ctx->residualBytes = 0;
+            ctx->running.store(false);
+            return;
         }
+        dataLen = ctx->residualBytes + totalBytes;
+        if (!ensureBufferCapacity(ctx->mergeBuffer, ctx->mergeBufferCapacity, dataLen)) {
+            ctx->residualBytes = 0;
+            ctx->running.store(false);
+            return;
+        }
+        memcpy(ctx->mergeBuffer, ctx->residualBuffer, ctx->residualBytes);
+        memcpy(ctx->mergeBuffer + ctx->residualBytes, pcmData, totalBytes);
+        data = ctx->mergeBuffer;
         ctx->residualBytes = 0;
     }
 
     int offset = 0;
+    int consecutiveReapTimeouts = 0;
+    constexpr int kMaxConsecutiveReapTimeouts = 6;
     // Use calibrated fpmf from DAC's async feedback endpoint (read at start).
     // This matches the DAC's actual hardware clock instead of the nominal rate.
     double fpmf = ctx->calibratedFpmf;
@@ -868,6 +949,9 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
             if (leftover > 0 && leftover <= (int)sizeof(ctx->residualBuffer)) {
                 memcpy(ctx->residualBuffer, data + offset, leftover);
                 ctx->residualBytes = leftover;
+            } else if (leftover > (int)sizeof(ctx->residualBuffer)) {
+                LOGW("submitPcmToUrbs: leftover %d exceeds residual capacity %zu",
+                     leftover, sizeof(ctx->residualBuffer));
             }
             break;
         }
@@ -879,15 +963,24 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
                 // in-flight URBs, which would destroy valid audio frames.
                 result = reapOldestUrb(ctx, 300);
                 if (result == -2) {
-                    LOGW("submitPcmToUrbs: reap timeout, inflight=%d", ctx->urbsInFlight);
+                    consecutiveReapTimeouts++;
+                    ctx->frameAccumulator = savedAccumulator;
+                    LOGW("submitPcmToUrbs: reap timeout (%d/%d), inflight=%d",
+                         consecutiveReapTimeouts, kMaxConsecutiveReapTimeouts, ctx->urbsInFlight);
+                    if (consecutiveReapTimeouts >= kMaxConsecutiveReapTimeouts) {
+                        LOGE("submitPcmToUrbs: reap retry cap reached, stopping stream");
+                        ctx->running.store(false);
+                        return;
+                    }
                     usleep(1000);
                     continue;
                 }
-            } else if (result < 0) {
+            }
+            if (result < 0) {
                 ctx->running.store(false);
-                free(mergedBuf);
                 return;
             }
+            consecutiveReapTimeouts = 0;
         }
 
         UrbSlot *slot = &ctx->ring[ctx->submitIdx];
@@ -899,7 +992,6 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
         if (submitRingUrb(ctx, pktSizes, numPackets, urbBytes) < 0) {
             LOGE("submitPcmToUrbs: submit failed, stopping stream");
             ctx->running.store(false);
-            free(mergedBuf);
             return;
         }
         offset += urbBytes;
@@ -911,9 +1003,10 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
     if (leftover > 0 && leftover <= (int)sizeof(ctx->residualBuffer) && ctx->residualBytes == 0) {
         memcpy(ctx->residualBuffer, data + offset, leftover);
         ctx->residualBytes = leftover;
+    } else if (leftover > (int)sizeof(ctx->residualBuffer)) {
+        LOGW("submitPcmToUrbs: trailing leftover %d exceeds residual capacity %zu",
+             leftover, sizeof(ctx->residualBuffer));
     }
-
-    free(mergedBuf);
 }
 
 // ── Raw bytes write (no float, for libFLAC integer path) ────────────
@@ -924,21 +1017,27 @@ JNIEXPORT void JNICALL
 Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWriteRaw(
         JNIEnv *env, jobject, jlong h, jbyteArray pcm, jint inputBitDepth) {
     auto *ctx = reinterpret_cast<UsbAudioContext *>(h);
-    if (!ctx || !ctx->running.load()) return;
+    if (!ctx || !ctx->running.load() || !pcm) return;
+    if (inputBitDepth < 8 || (inputBitDepth % 8) != 0 ||
+        ctx->channelCount <= 0 || ctx->bytesPerSample <= 0 || ctx->sampleRate <= 0) {
+        return;
+    }
 
     jint inputBytes = env->GetArrayLength(pcm);
     if (inputBytes <= 0) return;
 
     int inputBps = inputBitDepth / 8;
     int totalSamples = inputBytes / inputBps;
+    if (totalSamples <= 0 || totalSamples > std::numeric_limits<int32_t>::max() / ctx->bytesPerSample) {
+        return;
+    }
     int totalFrames = totalSamples / ctx->channelCount;
     int outputBytes = totalSamples * ctx->bytesPerSample;
+    if (totalFrames <= 0 || outputBytes <= 0) return;
 
-    // Resize transfer buffer if needed
-    if (!ctx->transferBuffer || ctx->transferBufferCapacity < outputBytes) {
-        free(ctx->transferBuffer);
-        ctx->transferBuffer = (uint8_t *)malloc(outputBytes);
-        ctx->transferBufferCapacity = outputBytes;
+    if (!ensureBufferCapacity(ctx->transferBuffer, ctx->transferBufferCapacity, outputBytes)) {
+        ctx->running.store(false);
+        return;
     }
 
     jbyte *rawData = env->GetByteArrayElements(pcm, nullptr);
@@ -961,11 +1060,11 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWriteRaw(
         // 24-bit packed (3 bytes/sample) → 32-bit: sign-extend + shift left 8
         padInt24ToInt32((uint8_t *)rawData, ctx->transferBuffer, totalSamples);
     } else if (inputBitDepth == 32 && ctx->bitDepth == 24) {
-        packInt32ToInt24((uint8_t *)rawData, ctx->transferBuffer, totalSamples);
+        packInt32ToInt24((uint8_t *)rawData, ctx->transferBuffer, totalSamples, ctx->ditherState);
     } else if (inputBitDepth == 24 && ctx->bitDepth == 16) {
-        packInt24ToInt16((uint8_t *)rawData, ctx->transferBuffer, totalSamples);
+        packInt24ToInt16((uint8_t *)rawData, ctx->transferBuffer, totalSamples, ctx->ditherState);
     } else if (inputBitDepth == 32 && ctx->bitDepth == 16) {
-        packInt32ToInt16((uint8_t *)rawData, ctx->transferBuffer, totalSamples);
+        packInt32ToInt16((uint8_t *)rawData, ctx->transferBuffer, totalSamples, ctx->ditherState);
     } else {
         LOGE("WriteRaw: unsupported bit-depth conversion %d → %d", inputBitDepth, ctx->bitDepth);
         env->ReleaseByteArrayElements(pcm, rawData, JNI_ABORT);
@@ -981,7 +1080,8 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioWriteRaw(
     if (ctx->framesWritten % ctx->sampleRate < (int64_t)totalFrames) {
         LOGI("WriteRaw: %lld frames (~%.0f sec) inflight=%d inputBits=%d fpmf=%.4f fb#%lld",
              (long long)ctx->framesWritten, (double)ctx->framesWritten/ctx->sampleRate,
-             ctx->urbsInFlight, inputBitDepth, ctx->calibratedFpmf, (long long)g_feedbackCount);
+             ctx->urbsInFlight, inputBitDepth, ctx->calibratedFpmf,
+             (long long)g_feedbackCount.load(std::memory_order_relaxed));
     }
 }
 

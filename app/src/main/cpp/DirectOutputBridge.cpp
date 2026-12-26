@@ -24,7 +24,9 @@
 
 #include <jni.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <new>
 
 namespace {
@@ -120,10 +122,32 @@ Java_com_lastwave_app_playback_InternalDirectStream_nativeWrite(
     jint inputEncoding,
     jint inputChannels) {
     auto* stream = fromHandle(handle);
-    if (stream == nullptr || directBuffer == nullptr || offsetBytes < 0) return 0;
+    if (stream == nullptr || directBuffer == nullptr || offsetBytes < 0 || frames <= 0 ||
+        (inputChannels != 1 && inputChannels != 2)) {
+        return 0;
+    }
+    std::size_t inBytesPerSample = 0;
+    switch (inputEncoding) {
+        case lastwave::audio::kDirectI16: inBytesPerSample = 2; break;
+        case lastwave::audio::kDirectI24Packed: inBytesPerSample = 3; break;
+        case lastwave::audio::kDirectI32:
+        case lastwave::audio::kDirectFloat: inBytesPerSample = 4; break;
+        default: return 0;
+    }
+    const jlong capacity = env->GetDirectBufferCapacity(directBuffer);
     auto* base = static_cast<std::uint8_t*>(env->GetDirectBufferAddress(directBuffer));
-    if (base == nullptr) return 0;
-    return stream->write(base + offsetBytes, frames, inputEncoding, inputChannels);
+    if (base == nullptr || capacity < 0) return 0;
+    const std::size_t inBytesPerFrame =
+        inBytesPerSample * static_cast<std::size_t>(inputChannels);
+    const std::size_t frameCount = static_cast<std::size_t>(frames);
+    if (frameCount > std::numeric_limits<std::size_t>::max() / inBytesPerFrame) return 0;
+    const std::size_t requiredBytes = frameCount * inBytesPerFrame;
+    const std::size_t offset = static_cast<std::size_t>(offsetBytes);
+    if (offset > static_cast<std::size_t>(capacity) ||
+        requiredBytes > static_cast<std::size_t>(capacity) - offset) {
+        return 0;
+    }
+    return stream->write(base + offset, frames, inputEncoding, inputChannels);
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL

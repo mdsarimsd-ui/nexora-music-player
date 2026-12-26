@@ -82,6 +82,9 @@ public:
     // bitPerfectRequested from bitPerfectActuallyActive.
     [[nodiscard]] bool isBitPerfect() const noexcept;
     void setEqualizer(bool enabled, const float* gainsDb, std::size_t gainCount) noexcept;
+    void setEqualizerPreampDb(float preampDb) noexcept;
+    void setCrossfeedEnabled(bool enabled) noexcept;
+    void setCrossfeedSpatialBypass(bool bypass) noexcept;
 
     [[nodiscard]] bool configureMediaProcessor(
         std::int32_t inputSampleRate,
@@ -139,6 +142,7 @@ public:
 private:
     [[nodiscard]] bool startLocked(std::int32_t preferredOutputSampleRate);
     void releaseProducerStateLocked() noexcept;
+    void parkCallbackLocked() noexcept;
     [[nodiscard]] bool configureResamplerLocked(std::int32_t inputSampleRate);
     [[nodiscard]] bool configureMediaResamplerLocked();
     void buildFadeCurve(std::int32_t sampleRate);
@@ -163,6 +167,7 @@ private:
     std::shared_ptr<oboe::AudioStream> stream_;
     std::unique_ptr<LockFreeRingBuffer<float>> ringBuffer_;
     std::atomic<LockFreeRingBuffer<float>*> activeRingBuffer_{nullptr};
+    std::atomic<std::int32_t> callbackInFlight_{0};
     std::atomic<std::int32_t> outputSampleRate_{0};
     std::atomic<bool> restartAllowed_{false};
     std::atomic<bool> playbackEnabled_{false};
@@ -198,6 +203,7 @@ private:
     std::size_t recoveryFadePosition_{0};
     bool underrunActive_{false};
     bool recoveryFading_{false};
+    bool pauseFading_{false};
     bool prebuffering_{true};
     std::size_t prebufferFrames_{0};
     std::size_t prebufferBaseFrames_{0};

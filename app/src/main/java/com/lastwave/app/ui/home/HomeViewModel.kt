@@ -17,7 +17,9 @@ import com.lastwave.app.data.repository.ThemeRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -205,16 +207,7 @@ private fun dateLabelOf(millis: Long): String? {
 private fun isSameDay(a: Calendar, b: Calendar): Boolean =
     a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR)
 
-private const val NOW_PLAYING_POLL_MS = 12_000L
-private const val RECENT_TRACKS_POLL_MS = 30_000L
 private const val LISTEN_TICK_MS = 1_000L
-
-/** Caps how many scrobbles the "Recent" tab keeps merging in across a
- *  session. Without this, allTracks grew forever the longer Home stayed
- *  open — every 30s poll prepended newly-scrobbled tracks and kept every
- *  older one too, so both memory and the cost of re-deriving the visible
- *  rows (filter/group/sort) crept up the longer you left the app open. */
-private const val HOME_TRACK_HISTORY_CAP = 500
 
 /** Bundles just the fields [HomeUiState.visibleRows] actually reads, so the
  *  background row-computation below only re-runs when one of them changes —
@@ -318,7 +311,7 @@ class HomeViewModel @Inject constructor(
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.update { it.copy(forYouTracks = forYouRepository.forYou()) }
+            refreshForYou()
         }
         viewModelScope.launch {
             uiState
@@ -449,7 +442,12 @@ class HomeViewModel @Inject constructor(
      * downloads). Used when Last.fm is disconnected or temporarily unreachable.
      */
     private suspend fun tryLoadLocalStats(username: String, isConnected: Boolean): Boolean {
-        val local = runCatching { localStatsRepository.load() }.getOrNull() ?: return false
+        val local = try {
+            localStatsRepository.load()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        } ?: return false
         cachedTopTracks = local.topTracks
         fallbackForcedMostPlayed = true
         _uiState.update {
@@ -484,8 +482,12 @@ class HomeViewModel @Inject constructor(
      *  guests). Never fails the Stats screen — empty means hide the row. */
     private fun preloadLocalTags() {
         viewModelScope.launch(Dispatchers.IO) {
-            val tags = runCatching { tasteProfileProvider.get().topTags.toList() }
-                .getOrDefault(emptyList()).take(8)
+            val tags = try {
+                tasteProfileProvider.get().topTags.toList().take(8)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }
             _uiState.update { it.copy(topTags = tags) }
         }
     }
@@ -520,8 +522,12 @@ class HomeViewModel @Inject constructor(
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val tags = runCatching { tasteProfileProvider.get().topTags.toList() }
-                .getOrDefault(emptyList()).take(8)
+            val tags = try {
+                tasteProfileProvider.get().topTags.toList().take(8)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }
             _uiState.update { it.copy(topTags = tags) }
         }
     }
@@ -579,13 +585,20 @@ class HomeViewModel @Inject constructor(
                             applyLastFmInitialData(session.username, data, connected = true)
                             recovered = true
                         }
-                    if (recovered) return@launch
+                    if (recovered) {
+                        refreshForYou()
+                        return@launch
+                    }
                 }
                 try {
                     val local = localStatsRepository.load()
                     cachedTopTracks = local.topTracks
-                    val tags = runCatching { tasteProfileProvider.get().topTags.toList() }
-                        .getOrDefault(emptyList()).take(8)
+                    val tags = try {
+                        tasteProfileProvider.get().topTags.toList().take(8)
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        emptyList()
+                    }
                     _uiState.update {
                         it.copy(
                             isRefreshing = false,
@@ -599,7 +612,9 @@ class HomeViewModel @Inject constructor(
                             error = null,
                         )
                     }
+                    refreshForYou()
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     _uiState.update { it.copy(isRefreshing = false, error = e.message) }
                 }
             }
@@ -632,10 +647,12 @@ class HomeViewModel @Inject constructor(
                             )
                         }
                         preloadPeriodTracks()
+                        refreshForYou()
                     },
                     onFailure = { e -> _uiState.update { it.copy(isRefreshing = false, error = e.message) } },
                 )
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 _uiState.update { it.copy(isRefreshing = false, error = e.message) }
             } finally {
                 _uiState.update { it.copy(isRefreshing = false) }
@@ -702,7 +719,7 @@ class HomeViewModel @Inject constructor(
         }
         if (mode == HomeSortMode.FOR_YOU && _uiState.value.forYouTracks.isEmpty()) {
             viewModelScope.launch(Dispatchers.IO) {
-                _uiState.update { it.copy(forYouTracks = forYouRepository.forYou()) }
+                refreshForYou()
             }
         }
     }
@@ -821,9 +838,12 @@ class HomeViewModel @Inject constructor(
                 val session = sessionPreferences.awaitLoadedSession()
                 val connected = isLastFmUsername(session.username) && session.apiKey.isNotBlank()
                 if (connected) {
-                    val result = runCatching {
+                    val result = try {
                         homeRepository.fetchInitialData(username = session.username, forceRefresh = true)
-                    }.getOrNull()
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        null
+                    }
                     var recovered = false
                     result?.onSuccess { data ->
                         if (!_uiState.value.isViewingFriend) {
@@ -831,9 +851,18 @@ class HomeViewModel @Inject constructor(
                         }
                         recovered = true
                     }
-                    if (recovered) return@launch
+                    if (recovered) {
+                        refreshForYou()
+                        return@launch
+                    }
                 }
-                runCatching { localStatsRepository.load() }.onSuccess { local ->
+                val local = try {
+                    localStatsRepository.load()
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    null
+                }
+                if (local != null) {
                     cachedTopTracks = local.topTracks
                     _uiState.update {
                         it.copy(
@@ -846,16 +875,21 @@ class HomeViewModel @Inject constructor(
                         )
                     }
                 }
-                val tags = runCatching { tasteProfileProvider.get().topTags.toList() }
-                    .getOrDefault(emptyList()).take(8)
+                val tags = try {
+                    tasteProfileProvider.get().topTags.toList().take(8)
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    emptyList()
+                }
                 _uiState.update { it.copy(topTags = tags) }
+                refreshForYou()
             }
             return
         }
         val target = _uiState.value.viewingUsername
         if (target.isBlank() || target.equals("Guest User", ignoreCase = true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 var recentTotalScrobbles = 0L
                 val recent = homeRepository.fetchRecentTracks(username = target, forceRefresh = true)
                 recent.onSuccess { page ->
@@ -890,14 +924,26 @@ class HomeViewModel @Inject constructor(
                         state.copy(stats = resolved)
                     }
                 }
+                refreshForYou()
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
             }
         }
     }
 
-    /** Runs the now-playing + recent-tracks + listen-timer loops concurrently.
-     *  Call from a lifecycle-aware LaunchedEffect(repeatOnLifecycle(STARTED))
-     *  so polling stops the moment the screen backgrounds. Polls whichever
-     *  account is currently being viewed (yours, or a friend's). */
+    private suspend fun refreshForYou() {
+        val tracks = try {
+            forYouRepository.forYou()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            return
+        }
+        _uiState.update { it.copy(forYouTracks = tracks) }
+    }
+
+    /** Runs the listen-timer loop while the screen is active. Call from a
+     *  lifecycle-aware LaunchedEffect(repeatOnLifecycle(STARTED)) so ticking
+     *  stops the moment the screen backgrounds. */
     suspend fun pollWhileActive() = coroutineScope {
         // Retry Last.fm automatically when Home resumes while stuck in an
         // offline fallback for a signed-in user; already-loaded Last.fm sessions
@@ -906,72 +952,6 @@ class HomeViewModel @Inject constructor(
         if (!current.isLoading && current.isLocalStatsMode && !current.isViewingFriend && current.isLastFmConnected) {
             refreshSilently()
         }
-        // We no longer refresh automatically on opening/returning to Home screen
-        // refreshSilently()
-
-        // Also disabling the automatic polling loops to prevent auto-refreshing at the home page.
-        // If users want new data, they must manually pull-to-refresh.
-        /*
-        launch {
-            while (true) {
-                delay(NOW_PLAYING_POLL_MS)
-                val target = _uiState.value.viewingUsername
-                if (target.isNotBlank() && !target.equals("Guest User", ignoreCase = true)) {
-                    val result = runCatching { homeRepository.fetchRecentTracks(limit = 2, username = target, forceRefresh = true) }.getOrNull()
-                    result?.onSuccess { page ->
-                        val (nowPlaying, _) = mergeRecentWithTop(page.nowPlaying, emptyList(), cachedTopTracks)
-                        val previousNp = _uiState.value.nowPlaying
-                        val trackEnded = previousNp != null && nowPlaying == null
-                        val trackChanged = (previousNp?.name != nowPlaying?.name || previousNp?.artist != nowPlaying?.artist)
-
-                        notifyNowPlayingArtwork(nowPlaying)
-                        if (trackChanged) _listenElapsedSeconds.value = 0
-                        _uiState.update { state ->
-                            state.copy(nowPlaying = nowPlaying)
-                        }
-                        // When a track finishes or changes, auto-refresh recent tracks list immediately
-                        if (trackEnded || (trackChanged && previousNp != null)) {
-                            // refreshSilently() // disabled
-                        }
-                    }?.onFailure {
-                        // On error or rate limit, back off for 15 seconds before retrying
-                        delay(15_000L)
-                    }
-                }
-            }
-        }
-        */
-        /*
-        launch {
-            while (true) {
-                delay(RECENT_TRACKS_POLL_MS)
-                val target = _uiState.value.viewingUsername
-                if (target.isNotBlank() && !target.equals("Guest User", ignoreCase = true)) {
-                    val result = runCatching { homeRepository.fetchRecentTracks(username = target, forceRefresh = true) }.getOrNull()
-                    result?.onSuccess { page ->
-                        val (nowPlaying, merged) = mergeRecentWithTop(page.nowPlaying, page.tracks, cachedTopTracks)
-                        notifyNowPlayingArtwork(nowPlaying)
-                        _uiState.update { state ->
-                            val recentOnly = merged.filter { it.timestampMillis != null }
-                            val existingKeys = state.allTracks.map { it.key to it.timestampMillis }.toSet()
-                            val newOnes = recentOnly.filter { (it.key to it.timestampMillis) !in existingKeys }
-                            val combined = (newOnes + state.allTracks)
-                                .distinctBy { it.key to it.timestampMillis }
-                                .take(HOME_TRACK_HISTORY_CAP)
-                            val baseStats = state.stats
-                            val resolvedStats = if (baseStats != null && baseStats.scrobbles <= 0L && page.totalScrobbles > 0L) {
-                                baseStats.copy(scrobbles = page.totalScrobbles)
-                            } else baseStats
-                            state.copy(stats = resolvedStats, nowPlaying = nowPlaying, allTracks = combined, totalPages = page.totalPages)
-                        }
-                    }?.onFailure {
-                        // On error or rate limit, back off for 20 seconds before retrying
-                        delay(20_000L)
-                    }
-                }
-            }
-        }
-        */
         launch {
             while (true) {
                 delay(LISTEN_TICK_MS)

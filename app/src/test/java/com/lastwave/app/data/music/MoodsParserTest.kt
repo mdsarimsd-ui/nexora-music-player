@@ -108,15 +108,20 @@ class MoodsParserTest {
         val playlistShelf = parserApi().parseHomeShelves(root).first()
         val track = HomeShelfItem.Track(YouTubeMusicTrack(videoId = "video", title = "Song", artist = "Artist"))
         val api = mockk<InnerTubeMusicApi>()
-        every { api.parseHomeShelves(root) } returns listOf(
-            HomeShelf(title = "Songs", items = listOf(track)),
-            playlistShelf.copy(items = listOf(track) + playlistShelf.items),
-            HomeShelf(title = "Empty"),
-        )
+        io.mockk.mockkStatic("com.lastwave.app.data.music.InnerTubeMusicApiParsersKt")
+        try {
+            every { api.parseHomeShelves(root) } returns listOf(
+                HomeShelf(title = "Songs", items = listOf(track)),
+                playlistShelf.copy(items = listOf(track) + playlistShelf.items),
+                HomeShelf(title = "Empty"),
+            )
 
-        val category = parseMoodCategory(root, api)
+            val category = parseMoodCategory(root, api)
 
-        assertThat(category.shelves).containsExactly(playlistShelf)
+            assertThat(category.shelves).containsExactly(playlistShelf)
+        } finally {
+            io.mockk.unmockkStatic("com.lastwave.app.data.music.InnerTubeMusicApiParsersKt")
+        }
     }
 
     private fun parserApi() = InnerTubeMusicApi(

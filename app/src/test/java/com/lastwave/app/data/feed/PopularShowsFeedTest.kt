@@ -225,7 +225,7 @@ class PopularShowsFeedTest {
     }
 
     @Test
-    fun popularShows_sampleSize_isAtMost10() = runTest {
+    fun popularShows_omittedFromCleanHomeFeed_evenWhenPodcastsChipPresent() = runTest {
         val raw28Shows = createShows(28)
         coEvery { innerTube.fetchHomeChip(any()) } returns HomePage(
             shelves = listOf(
@@ -239,42 +239,12 @@ class PopularShowsFeedTest {
         val repository = createRepository()
         val feed = repository.loadFeed("test_user")
 
-        assertThat(feed.podcastShows).hasSize(10)
-        assertThat(feed.podcastShelfTitle).isEqualTo("Shows for you")
-        val ids = feed.podcastShows.map { it.showId }
-        val rawIds = raw28Shows.map { it.browseId }
-        assertThat(rawIds).containsAtLeastElementsIn(ids)
+        assertThat(feed.podcastShows).isEmpty()
+        assertThat(feed.podcastShelfTitle).isNull()
     }
 
     @Test
-    fun popularShows_refreshGivesDifferentSample() = runTest {
-        val raw28Shows = createShows(28)
-        coEvery { innerTube.fetchHomeChip(any()) } returns HomePage(
-            shelves = listOf(
-                HomeShelf(
-                    title = "Shows for you",
-                    items = raw28Shows,
-                )
-            )
-        )
-
-        val repository = createRepository()
-        val feed1 = repository.loadFeed("test_user")
-        val ids1 = feed1.podcastShows.map { it.showId }
-
-        // Second load simulates refresh
-        val feed2 = repository.loadFeed("test_user")
-        val ids2 = feed2.podcastShows.map { it.showId }
-
-        assertThat(ids1).hasSize(10)
-        assertThat(ids2).hasSize(10)
-        // With 28 items, choosing 10 uniformly at random has negligible probability of exact identical ordered match
-        val exactlyIdentical = ids1 == ids2
-        assertThat(exactlyIdentical).isFalse()
-    }
-
-    @Test
-    fun popularShows_remainsCachedWithinSession() = runTest {
+    fun popularShows_cachedHomeRemainsSongsOnly() = runTest {
         val raw28Shows = createShows(28)
         coEvery { innerTube.fetchHomeChip(any()) } returns HomePage(
             shelves = listOf(
@@ -291,7 +261,7 @@ class PopularShowsFeedTest {
 
         assertThat(cached).isNotNull()
         assertThat(cached?.podcastShows).isEqualTo(feed.podcastShows)
-        assertThat(cached?.podcastShelfTitle).isEqualTo(feed.podcastShelfTitle)
+        assertThat(cached?.podcastShows).isEmpty()
         assertThat(repository.getCachedFeed("another_user", YtConnection())).isNull()
     }
 

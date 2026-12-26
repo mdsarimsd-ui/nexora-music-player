@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Generi e stati d\'animo</string>
+    <string name="moods_open_all">Esplora tutti i generi e stati d\'animo</string>
+    <string name="moods_load_failed">Impossibile caricare questa pagina. Riprova.</string>
+    <string name="moods_empty">Nessun contenuto al momento. Riprova più tardi.</string>
+    <string name="moods_retry">Riprova</string>
+    <string name="moods_loading">Caricamento di generi e stati d\'animo</string>
+</resources>

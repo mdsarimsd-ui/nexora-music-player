@@ -63,7 +63,10 @@ class AiPreferences @Inject constructor(
             enabled = prefs[Keys.ENABLED] ?: false,
             provider = prefs[Keys.PROVIDER] ?: "gemini",
             apiKey = prefs[Keys.API_KEY] ?: "",
-            model = prefs[Keys.MODEL]?.takeIf { it != "gemini-2.0-flash" } ?: "gemini-3.8-flash",
+            model = prefs[Keys.MODEL]
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && it != "gemini-2.0-flash" }
+                ?: "gemini-3.8-flash",
         )
     }
 
@@ -93,6 +96,7 @@ class AiPreferences @Inject constructor(
     }
 
     suspend fun setModel(model: String) {
-        dataStore.edit { it[Keys.MODEL] = model.trim().ifBlank { "gemini-3.8-flash" } }
+        val cleaned = model.trim().replace(Regex("[\\r\\n\\t]+"), "")
+        dataStore.edit { it[Keys.MODEL] = cleaned.ifBlank { "gemini-3.8-flash" } }
     }
 }

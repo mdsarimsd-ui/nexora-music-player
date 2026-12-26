@@ -4,11 +4,13 @@ import android.util.Log
 import com.lastwave.app.data.local.db.ArtworkCacheDao
 import com.lastwave.app.data.local.db.ArtworkCacheEntity
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,6 +82,7 @@ class ArtworkRepository @Inject constructor(
                 cacheDao.deleteOlderThan(now - DISK_CACHE_TTL_MILLIS)
                 cacheDao.trimToNewest(MAX_ARTWORK_DB_ENTRIES)
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.e(CRASH_TAG, "Error pre-warming artwork cache from DB", e)
             }
         }
@@ -99,12 +102,12 @@ class ArtworkRepository @Inject constructor(
         val key = if (name.startsWith("artist:")) name.trim().lowercase() else ArtworkNormalizer.cacheKey(name, artist)
         try {
             resolveInternal(key, name, artist)
-        } catch (cancellation: CancellationException) {
-            inFlightMutex.withLock { inFlight.remove(key) }
-            throw cancellation
         } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
             Log.e(CRASH_TAG, "Artwork lookup crashed and was suppressed | Track: $name | Artist: $artist | Cache key: $key", t)
-            inFlightMutex.withLock { inFlight.remove(key) }
+            withContext(NonCancellable) {
+                inFlightMutex.withLock { inFlight.remove(key) }
+            }
         }
     }
 
@@ -113,17 +116,25 @@ class ArtworkRepository @Inject constructor(
         if (cleanName.isBlank()) return null
         val key = "artist:${cleanName.lowercase()}"
         _resolved.value[key]?.takeIf { it.isNotBlank() }?.let { return it }
-        val cached = runCatching { cacheDao.get(key) }.getOrNull()
+        val cached = try {
+            cacheDao.get(key)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
         if (cached != null && cached.url.isNotBlank()) {
             publish(key, cached.url)
             return cached.url
         }
-        val url = runCatching {
+        val url = try {
             innerTube.searchArtists(cleanName, limit = 2)
                 .firstOrNull()
                 ?.artworkUrl
                 ?.takeIf(ArtworkNormalizer::isRealImage)
-        }.getOrNull()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
         if (!url.isNullOrBlank()) {
             val upscaled = ArtworkNormalizer.upscaleYoutubeArtwork(url) ?: url
             save(key, "youtube_artist", upscaled)
@@ -146,12 +157,15 @@ class ArtworkRepository @Inject constructor(
         try {
             if (key.startsWith("artist:") || name.startsWith("artist:")) {
                 val cleanName = artist.ifBlank { name.removePrefix("artist:") }.trim()
-                val url = runCatching {
+                val url = try {
                     innerTube.searchArtists(cleanName, limit = 2)
                         .firstOrNull()
                         ?.artworkUrl
                         ?.takeIf(ArtworkNormalizer::isRealImage)
-                }.getOrNull()
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    null
+                }
                 if (!url.isNullOrBlank()) {
                     val upscaled = ArtworkNormalizer.upscaleYoutubeArtwork(url) ?: url
                     save(key, "youtube_artist", upscaled)
@@ -162,6 +176,7 @@ class ArtworkRepository @Inject constructor(
             val cached = try {
                 cacheDao.get(key)
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 null
             }
             if (cached != null && cached.url.isNotBlank() && System.currentTimeMillis() - cached.timestampMillis < DISK_CACHE_TTL_MILLIS) {
@@ -240,7 +255,9 @@ class ArtworkRepository @Inject constructor(
                 publish(key, "")
             }
         } finally {
-            inFlightMutex.withLock { inFlight.remove(key) }
+            withContext(NonCancellable) {
+                inFlightMutex.withLock { inFlight.remove(key) }
+            }
         }
     }
 
@@ -272,9 +289,8 @@ class ArtworkRepository @Inject constructor(
                     null
                 }
             }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             null
         }
     }
@@ -337,9 +353,8 @@ class ArtworkRepository @Inject constructor(
                 }
                 foundUrl
             }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             null
         }
     }
@@ -380,9 +395,8 @@ class ArtworkRepository @Inject constructor(
                         ?: ((best.get("artist") as? kotlinx.serialization.json.JsonObject)?.get("picture_xl") as? kotlinx.serialization.json.JsonPrimitive)?.content
                 }
             }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             null
         }
     }
@@ -433,9 +447,8 @@ class ArtworkRepository @Inject constructor(
             if (cleanedTitle != name || cleanedArtist != artist) {
                 queryYouTubeMusic(cleanedTitle, cleanedArtist)
             } else null
-        } catch (cancellation: CancellationException) {
-            throw cancellation
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             null
         }
     }
@@ -466,9 +479,8 @@ class ArtworkRepository @Inject constructor(
     private suspend fun safeFetch(providerName: String, name: String, artist: String, block: suspend () -> String?): String? =
         try {
             block()
-        } catch (cancellation: CancellationException) {
-            throw cancellation
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Log.e(CRASH_TAG, "Provider threw and was suppressed | Provider: $providerName | Track: $name | Artist: $artist", e)
             null
         }
@@ -484,6 +496,7 @@ class ArtworkRepository @Inject constructor(
                 cacheDao.trimToNewest(MAX_ARTWORK_DB_ENTRIES)
             }
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Log.e(CRASH_TAG, "Room write failed | Cache key: $key | Provider: $provider", e)
         }
     }
@@ -558,6 +571,7 @@ class ArtworkRepository @Inject constructor(
             }
             Log.d(TAG, "Force-refreshed artwork | Track: $name | Artist: $artist | Result: $resolved")
         } catch (t: Throwable) {
+            currentCoroutineContext().ensureActive()
             Log.e(CRASH_TAG, "Force-refresh crashed and was suppressed | Track: $name | Artist: $artist", t)
         }
     }

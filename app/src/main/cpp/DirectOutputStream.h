@@ -133,8 +133,11 @@ private:
     void closeLocked() noexcept;
 
     std::mutex lock_;
+    mutable std::mutex ringMutex_;
     std::shared_ptr<oboe::AudioStream> stream_;
-    std::unique_ptr<LockFreeRingBuffer<std::uint8_t>> ring_;
+    std::shared_ptr<LockFreeRingBuffer<std::uint8_t>> ring_;
+    std::atomic<LockFreeRingBuffer<std::uint8_t>*> activeRing_{nullptr};
+    std::atomic<std::int32_t> activeBytesPerFrame_{0};
     std::int32_t sampleRate_ = 0;
     std::int32_t channelCount_ = 0;
     std::int32_t encoding_ = -1;

@@ -84,6 +84,13 @@ struct UsbAudioContext {
     uint8_t *transferBuffer;
     int32_t transferBufferCapacity;
 
+    /** Pre-allocated residual merge buffer avoiding malloc in streaming writes. */
+    uint8_t *mergeBuffer;
+    int32_t mergeBufferCapacity;
+
+    /** Deterministic xorshift32 state for TPDF dither on bit-depth reduction. */
+    uint32_t ditherState;
+
     int64_t framesWritten;
     bool interfaceClaimed;
 

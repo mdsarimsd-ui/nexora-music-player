@@ -130,7 +130,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.withContext
@@ -531,6 +530,7 @@ internal fun MusicPlayer.updateSystemEffectsState() {
             engines.forEach { engine ->
                 runCatching { engine.setEqualizer(false, zeros) }
                 runCatching { engine.setStudioMasterClarity(false) }
+                runCatching { engine.setCrossfeedEnabled(false) }
                 engine.systemFlattened = true
             }
         } else {
@@ -548,6 +548,7 @@ internal fun MusicPlayer.updateSystemEffectsState() {
                         runCatching { engine.setStudioMasterClarity(misc.isStudioMasterClarityEnabled) }
                         runCatching { engine.setClarityPreset(ClarityPresets.fromIndex(misc.clarityPreset)) }
                         runCatching { engine.setClarityAtmosBypass(misc.clarityAtmosBypass) }
+                        runCatching { engine.setCrossfeedEnabled(misc.isHeadphoneCrossfeedEnabled) }
                     }
                 }
             }

@@ -29,7 +29,7 @@ class ForYouRepository @Inject constructor(
     suspend fun forYou(limit: Int = 40): List<HomeTrack> {
         val now = System.currentTimeMillis()
         val pool = LinkedHashMap<String, SongPlayStatsEntity>()
-        songPlayStats.mostPlayedSince(days = 90, limit = 400).forEach { pool[it.trackKey] = it }
+        songPlayStats.mostPlayedSince(days = 365, limit = 400).forEach { pool[it.trackKey] = it }
         songPlayStats.recentlyPlayed(limit = 80).forEach { entity -> pool.putIfAbsent(entity.trackKey, entity) }
 
         val scored = ArrayList<Pair<SongPlayStatsEntity, Float>>(pool.size)
@@ -38,8 +38,8 @@ class ForYouRepository @Inject constructor(
             if (entry.artist.equals("Podcast", ignoreCase = true)) continue
             // Barely heard: no taste signal yet.
             if (entry.playCount <= 0 && entry.totalPlayTimeMs < 60_000L) continue
-            // Skip-heavy: the skip record says no.
-            if (entry.skipCount >= 3 && entry.skipCount * 3 >= entry.playCount * 2) continue
+            // Skip-heavy: skipped on a third or more of plays.
+            if (entry.skipCount >= 3 && entry.skipCount * 3 >= entry.playCount) continue
 
             val daysIdle = ((now - entry.lastPlayedAtMillis).coerceAtLeast(0L)) / 86_400_000L
             val rediscovery = when {
@@ -48,7 +48,7 @@ class ForYouRepository @Inject constructor(
                 daysIdle <= 120L -> 1.00f
                 else -> 0.82f
             }
-            val core = sqrt(entry.totalPlayTimeMs.toFloat()) / 60_000f + entry.playCount * 1.5f
+            val core = sqrt(entry.totalPlayTimeMs.toFloat() / 60_000f) + entry.playCount * 1.5f
             scored += entry to core * rediscovery
         }
 

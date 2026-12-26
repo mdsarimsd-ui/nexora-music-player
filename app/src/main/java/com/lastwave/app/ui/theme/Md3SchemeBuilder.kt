@@ -45,9 +45,13 @@ object Md3SchemeBuilder {
     private val AmoledSurfaceBright = Color(0xFF222222)
 
     private fun parseColor(hex: String, fallback: Int = 0xFFE03030.toInt()): Int {
-        val clean = hex.trim()
-        val formatted = if (clean.startsWith("#")) clean else "#$clean"
-        return runCatching { android.graphics.Color.parseColor(formatted) }.getOrDefault(fallback)
+        val clean = hex.trim().removePrefix("#")
+        val parsed = when (clean.length) {
+            6 -> clean.toIntOrNull(16)?.let { 0xFF000000.toInt() or it }
+            8 -> clean.toLongOrNull(16)?.toInt()
+            else -> null
+        }
+        return parsed ?: fallback
     }
 
     /** Extracts just the hue (0-360) from a hex color. */
@@ -195,8 +199,8 @@ object Md3SchemeBuilder {
         }
         val hct = Hct.fromInt(argb)
         val baseScheme = SchemeNeutral(hct, isDark, 0.0)
-        // Allow vivid covers to slightly influence primary chroma (8..16) while keeping it deeply muted
-        val priChroma = hct.chroma.coerceIn(8.0, 16.0)
+        // Scale primary chroma smoothly across cover vibrancy while preserving restraint.
+        val priChroma = (6.0 + hct.chroma * 0.28).coerceIn(8.0, 32.0)
         val priPalette = TonalPalette.fromHueAndChroma(hct.hue, priChroma)
 
         return DynamicScheme(

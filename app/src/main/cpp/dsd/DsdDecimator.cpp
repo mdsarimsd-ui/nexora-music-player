@@ -1,4 +1,5 @@
 #include "DsdDecimator.h"
+#include "SoftLimiter.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,11 +15,11 @@ double besselI0(double x) noexcept {
     double sum = 1.0;
     double term = 1.0;
     const double halfX = x * 0.5;
-    for (int k = 1; k <= 24; ++k) {
+    for (int k = 1; k <= 40; ++k) {
         const double kd = static_cast<double>(k);
         term *= (halfX / kd) * (halfX / kd);
         sum += term;
-        if (term < sum * 1e-15) break;
+        if (term < sum * 1e-16) break;
     }
     return sum;
 }
@@ -53,8 +54,10 @@ DsdDecimator::DsdDecimator(
       decimationFactor_(sanitizeDecimation(decimationFactor)),
       lsbFirst_(lsbFirst),
       stepBytes_(static_cast<std::size_t>(decimationFactor_ / 8)) {
-    const std::size_t scale = std::max<std::size_t>(1, static_cast<std::size_t>(decimationFactor_) / 16);
-    filterBytes_ = kLutGroupsPer16x * scale;
+    // Scale aperture proportionally to decimationFactor_ so every factor
+    // {8,16,32,64,128} achieves the same normalized transition width relative
+    // to output Nyquist (24 bytes / 192 taps at 8x .. 384 bytes / 3072 taps at 128x).
+    filterBytes_ = (kLutGroupsPer16x * static_cast<std::size_t>(decimationFactor_)) / 16U;
     history_.assign(static_cast<std::size_t>(channelCount_) * filterBytes_, 0x55u);
     buildFilterTables();
 }
@@ -70,11 +73,12 @@ void DsdDecimator::buildFilterTables() {
     const std::size_t numTaps = filterBytes_ * 8;
     std::vector<double> taps(numTaps, 0.0);
 
-    // Normalized cutoff relative to input DSD sample rate:
-    // keep passband flat across audible + SACD top end (~42-45 kHz for 176.4 kHz out)
-    // and attenuate supersonic sigma-delta shaping noise >55 kHz steeply.
-    const double cutoffNormalized = 0.25 / static_cast<double>(decimationFactor_);
-    constexpr double kBeta = 9.0;
+    // Normalized cutoff relative to input DSD sample rate.
+    // With 384 taps at 16x and Kaiser beta=10.0 (~100 dB stopband),
+    // fc = 0.35 / dec keeps 0..20 kHz flat (< +-0.01 dB), 40 kHz flat (< -0.5 dB),
+    // and attenuates output Nyquist (0.50 / dec) by > 90 dB.
+    const double cutoffNormalized = 0.35 / static_cast<double>(decimationFactor_);
+    constexpr double kBeta = 10.0;
     const double i0Beta = besselI0(kBeta);
     const double halfN = static_cast<double>(numTaps - 1) * 0.5;
 
@@ -127,7 +131,10 @@ float DsdDecimator::convolveChannel(std::size_t ch) const noexcept {
         ++ringIdx;
         if (ringIdx == filterBytes_) ringIdx = 0;
     }
-    return std::clamp(acc, -1.0f, 1.0f);
+    return lastwave::audio::applySoftLimit(
+        acc,
+        lastwave::audio::kSafetySoftKneeThreshold,
+        lastwave::audio::kSafetyCeiling);
 }
 
 std::size_t DsdDecimator::processInterleaved(

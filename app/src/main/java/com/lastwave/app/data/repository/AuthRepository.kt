@@ -8,6 +8,8 @@ import com.lastwave.app.data.network.LastFmApiService
 import com.lastwave.app.data.network.LastFmErrors
 import com.lastwave.app.data.network.LastFmException
 import com.lastwave.app.data.network.LastFmSigner
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -116,6 +118,7 @@ class AuthRepository @Inject constructor(
             transientState.value = null // defer to persisted SignedIn state
             Result.success(username)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             val message = (e as? LastFmException)?.message ?: (e.message ?: "Could not complete sign-in")
             transientState.value = AuthState.Error(message)
             Result.failure(e)
@@ -181,6 +184,7 @@ class AuthRepository @Inject constructor(
             transientState.value = null // defer to persisted SignedIn state
             Result.success(confirmedUsername)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             val message = (e as? LastFmException)?.message ?: (e.message ?: "Could not verify those credentials")
             transientState.value = AuthState.Error(message)
             Result.failure(e)
@@ -237,6 +241,7 @@ class AuthRepository @Inject constructor(
             sessionPreferences.setSessionKey(key)
             SessionKeyResult.Success
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             SessionKeyResult.Failed(e.message ?: "Could not reach Last.fm")
         }
     }
@@ -301,6 +306,7 @@ class AuthRepository @Inject constructor(
                 DeleteScrobbleResult.Success
             }
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             DeleteScrobbleResult.Failed(e.message ?: "Could not delete scrobble")
         }
     }

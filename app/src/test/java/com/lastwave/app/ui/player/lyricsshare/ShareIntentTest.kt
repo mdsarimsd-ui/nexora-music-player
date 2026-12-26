@@ -73,16 +73,76 @@ class ShareIntentTest {
         assertThat(flags and Intent.FLAG_GRANT_READ_URI_PERMISSION).isNotEqualTo(0)
     }
 
-    @Test
-    fun saveImageToGallery_insertsIntoMediaStoreAndReturnsContentUri() = runTest {
-        val result = fileExportHelper.saveImageToGallery(
-            bitmap = sampleBitmap,
-            title = "Saved Lyrics Card",
-        )
+    private class FakeMediaStoreProvider(
+        private val outFile: java.io.File,
+    ) : android.content.ContentProvider() {
+        var lastUpdatedPending: Int? = null
+        override fun onCreate() = true
+        override fun query(
+            uri: android.net.Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?,
+        ): android.database.Cursor? = null
+        override fun getType(uri: android.net.Uri) = "image/png"
+        override fun insert(uri: android.net.Uri, values: android.content.ContentValues?): android.net.Uri =
+            android.net.Uri.parse("content://${android.provider.MediaStore.AUTHORITY}/external/images/media/1")
+        override fun delete(uri: android.net.Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+        override fun update(
+            uri: android.net.Uri,
+            values: android.content.ContentValues?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+        ): Int {
+            lastUpdatedPending = values?.getAsInteger(android.provider.MediaStore.Images.Media.IS_PENDING)
+            return 1
+        }
+        override fun openAssetFile(uri: android.net.Uri, mode: String): android.content.res.AssetFileDescriptor =
+            android.content.res.AssetFileDescriptor(
+                openFile(uri, mode),
+                0L,
+                android.content.res.AssetFileDescriptor.UNKNOWN_LENGTH,
+            )
+        override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor =
+            android.os.ParcelFileDescriptor.open(
+                outFile,
+                android.os.ParcelFileDescriptor.MODE_CREATE or
+                    android.os.ParcelFileDescriptor.MODE_READ_WRITE or
+                    android.os.ParcelFileDescriptor.MODE_TRUNCATE,
+            )
+    }
 
-        assertThat(result.isSuccess).isTrue()
-        val uri = result.getOrNull()
-        assertThat(uri).isNotNull()
-        assertThat(uri!!.scheme).isEqualTo("content")
+    @Test
+    @org.robolectric.annotation.Config(sdk = [33], manifest = org.robolectric.annotation.Config.NONE)
+    fun saveImageToGallery_insertsIntoMediaStoreAndReturnsContentUri() = runTest {
+        val tempFile = java.io.File.createTempFile("gallery_probe_", ".png")
+        val provider = FakeMediaStoreProvider(tempFile)
+        val info = android.content.pm.ProviderInfo().apply {
+            authority = android.provider.MediaStore.AUTHORITY
+            exported = true
+        }
+        provider.attachInfo(context, info)
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(
+            android.provider.MediaStore.AUTHORITY,
+            provider,
+        )
+        try {
+            val result = fileExportHelper.saveImageToGallery(
+                bitmap = sampleBitmap,
+                title = "Saved Lyrics Card",
+            )
+
+            com.google.common.truth.Truth.assertWithMessage(result.exceptionOrNull()?.stackTraceToString() ?: "")
+                .that(result.isSuccess)
+                .isTrue()
+            val uri = result.getOrNull()
+            assertThat(uri).isNotNull()
+            assertThat(uri!!.scheme).isEqualTo("content")
+            assertThat(provider.lastUpdatedPending).isEqualTo(0)
+            assertThat(tempFile.length()).isGreaterThan(0L)
+        } finally {
+            tempFile.delete()
+        }
     }
 }

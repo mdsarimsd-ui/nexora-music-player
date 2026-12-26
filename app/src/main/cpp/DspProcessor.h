@@ -47,12 +47,18 @@ public:
         bool enabled,
         const float* gainsDb,
         std::size_t gainCount) noexcept;
+    // Dedicated EQ preamp in dB (clamped to [-12, +6] dB), independent of
+    // LoudnessMode. Applied smoothly in DspProcessor unless bit-perfect.
+    void setEqualizerPreampDb(float preampDb) noexcept;
     // Studio Master Clarity parameterization. All setters are lock-free
     // control-thread calls; the audio thread only performs atomic loads, so
     // process() stays allocation- and lock-free. Neutral defaults (wet 1.0,
     // all trims 0 dB, no Atmos bypass) reproduce the shipping curve
     // sample-exactly.
     static constexpr std::size_t kClarityTrimCount = 8;
+    static constexpr float kAirExciterAmount = 0.085F;
+    static constexpr float kEqualizerPreampMinDb = -12.0F;
+    static constexpr float kEqualizerPreampMaxDb = 6.0F;
     static constexpr int kClarityPresetReference = 0;
     static constexpr int kClarityPresetSpeaker = 1;
     static constexpr int kClarityPresetHeadphone = 2;
@@ -69,6 +75,14 @@ public:
     // independent of the on/off toggle. The toggle state itself is kept,
     // so clearing the flag restores the previous mix without clicks.
     void setClarityAtmosBypass(bool bypass) noexcept;
+    // Bauer BS2B headphone crossfeed (700 Hz / 4.5 dB). Smoothed with a
+    // 50 ms ramp and automatically bypassed during Bit-Perfect or spatial/
+    // Atmos playback so external 3D imaging is never narrowed.
+    void setCrossfeedEnabled(bool enabled) noexcept;
+    void setCrossfeedSpatialBypass(bool bypass) noexcept;
+    [[nodiscard]] bool isCrossfeedEnabled() const noexcept {
+        return targetCrossfeedEnabled_.load(std::memory_order_acquire);
+    }
     // Process-wide broadcast helpers for the JNI layer, which owns the
     // engine handle but not the individual DSP instances. Each call
     // forwards to every live instance (playback and media paths). Control
@@ -91,6 +105,14 @@ public:
     }
 
 private:
+    static constexpr double kLimiterLookaheadSeconds = 0.0015;
+    static constexpr std::size_t kMaxLookaheadFrames = 576;  // 1.5 ms at 384 kHz
+
+    struct PeakEntry final {
+        std::uint64_t index{0};
+        float gain{1.0F};
+    };
+
     struct Biquad final {
         double b0{1.0};
         double b1{0.0};
@@ -100,6 +122,7 @@ private:
         std::array<double, 2> z1{};
         std::array<double, 2> z2{};
 
+        static Biquad lowPass(double sampleRate, double frequency, double q) noexcept;
         static Biquad highPass(double sampleRate, double frequency, double q) noexcept;
         static Biquad peaking(
             double sampleRate,
@@ -177,6 +200,20 @@ private:
             right = static_cast<float>((high[1] + low[0]) * gain);
         }
 
+        inline void settle() noexcept {
+            for (std::size_t channel = 0; channel < low.size(); ++channel) {
+                if (!std::isfinite(low[channel]) || std::abs(low[channel]) < 1.0e-20) {
+                    low[channel] = 0.0;
+                }
+                if (!std::isfinite(high[channel]) || std::abs(high[channel]) < 1.0e-20) {
+                    high[channel] = 0.0;
+                }
+                if (!std::isfinite(previousInput[channel]) || std::abs(previousInput[channel]) < 1.0e-20) {
+                    previousInput[channel] = 0.0;
+                }
+            }
+        }
+
         inline void clear() noexcept {
             low.fill(0.0);
             high.fill(0.0);
@@ -184,27 +221,56 @@ private:
         }
     };
 
+    void clearClarityFilters() noexcept;
+    void resetLookaheadLimiter() noexcept;
+    [[nodiscard]] float computeEqualizerMaxBoostDb() const noexcept;
+    void processLookaheadLimiter(float& left, float& right, bool protectionRequired) noexcept;
+
     double sampleRate_{48000.0};
     float currentWet_{0.0F};
+    float currentCrossfeedWet_{0.0F};
+    bool crossfeedChainActive_{false};
     float rampPerFrame_{1.0F / 2400.0F};
     std::atomic<bool> targetEnabled_{false};
+    std::atomic<bool> targetCrossfeedEnabled_{false};
+    std::atomic<bool> crossfeedSpatialBypass_{false};
     std::atomic<bool> bitPerfectEnabled_{false};
     std::atomic<bool> peakProtectionEnabled_{false};
     std::atomic<bool> targetEqualizerEnabled_{false};
+    std::atomic<float> targetEqualizerPreampDb_{0.0F};
     std::atomic<std::uint32_t> targetEqualizerRevision_{0};
     std::array<std::atomic<float>, kEqualizerBandCount> targetEqGainsDb_{};
     std::array<float, kEqualizerBandCount> currentEqGainsDb_{};
     std::array<Biquad, kEqualizerBandCount> equalizerBands_{};
     std::int32_t equalizerUpdateCountdown_{0};
     std::int32_t equalizerHeadroomCountdown_{0};
+    bool equalizerHeadroomDirty_{false};
     std::uint32_t appliedEqualizerRevision_{0};
     std::uint16_t activeEqualizerBands_{0};
     float currentPreampDb_{0.0F};
+    float targetPreampGain_{1.0F};
     float currentPreampGain_{1.0F};
+    float preampGainSmoothing_{0.0014F};
     float equalizerMaximumBoostDb_{0.0F};
     float limiterGain_{1.0F};
+    float limiterReleaseEnv_{1.0F};
     float equalizerGainSmoothing_{0.1F};
     float limiterRelease_{0.001F};
+    std::size_t lookaheadFrames_{72};
+    std::size_t limiterWritePos_{0};
+    std::uint64_t limiterSampleCounter_{0};
+    std::size_t limiterDequeHead_{0};
+    std::size_t limiterDequeTail_{0};
+    std::size_t limiterSumRefreshCounter_{0};
+    double limiterAvgSum_{72.0};
+    bool lookaheadActive_{false};
+    std::array<float, 2> tpPrev1_{};
+    std::array<float, 2> tpPrev2_{};
+    std::array<float, 2> tpPrev3_{};
+    std::array<float, kMaxLookaheadFrames> limiterDelayL_{};
+    std::array<float, kMaxLookaheadFrames> limiterDelayR_{};
+    std::array<float, kMaxLookaheadFrames> limiterAvgBuf_{};
+    std::array<PeakEntry, kMaxLookaheadFrames + 2U> limiterDeque_{};
     // One-pole DC blocker (10 Hz). Removes stream DC offset so peaks keep the
     // full symmetric headroom; transparent for DC-free program material.
     float dcBlockerR_{0.999F};
@@ -226,9 +292,7 @@ private:
     std::array<float, kClarityTrimCount> appliedClarityTrimsDb_{};
     std::array<float, kClarityTrimCount> clarityTrimLinear_{
         1.0F, 1.0F, 1.0F, 1.0F, 1.0F, 1.0F, 1.0F, 1.0F};
-    // Effective exciter level. Mirrors kAirExciterAmount in DspProcessor.cpp
-    // while the exciter trim is neutral, so the default path is exact.
-    float clarityExciterAmount_{0.18F};
+    float clarityExciterAmount_{kAirExciterAmount};
     std::atomic<bool> atmosBypassEnabled_{false};
     Biquad subBassHighPass_{};
     Biquad bassFoundation_{};
@@ -236,8 +300,12 @@ private:
     Biquad boxinessControl_{};
     Biquad presenceDetail_{};
     Biquad airDetail_{};
+    // Phase-aligned 4th-order Linkwitz-Riley mono-bass crossover at 130 Hz:
+    // LP(mid) + HP(mid) produces an exact LR4 allpass matching HP(side).
     Biquad monoBassFilter_{};
-    Biquad monoBassFold2_{};  // second stage: 4th-order Linkwitz-Riley style fold
+    Biquad monoBassFold2_{};
+    Biquad monoBassLow1_{};
+    Biquad monoBassLow2_{};
     Biquad airExciterFilter_{};
     Crossfeed crossfeed_{};
     // AutoEQ / manual parametric EQ. Runs first in the chain and, unlike

@@ -12,7 +12,6 @@ import com.lastwave.app.data.music.YouTubeMusicTrack
 import com.lastwave.app.data.network.LastFmApiService
 import com.lastwave.app.data.playlist.PlaylistRepository
 import com.lastwave.app.data.recommend.RecommendationRepository
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -20,6 +19,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -222,28 +223,50 @@ class GenerateRepository @Inject constructor(
         return try {
             val liked = try {
                 playlistRepository.getLikedSongs()?.tracks.orEmpty()
-            } catch (_: Exception) { emptyList() }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }
             val saved = try {
                 playlistRepository.getAll().flatMap { it.tracks }
-            } catch (_: Exception) { emptyList() }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }
             (liked + saved)
                 .filter { it.name.isNotBlank() && it.artist.isNotBlank() }
                 .distinctBy { it.key }
                 .shuffled()
                 .take(limit)
-        } catch (_: Exception) { emptyList() }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
     }
 
     /** Accountless public fallback: home songs, then charts. Never throws. */
     private suspend fun publicChartsFallback(limit: Int): List<GeneratedTrack> {
         if (limit <= 0) return emptyList()
         return try {
-            val home = runCatching { innerTube.fetchHomeSongs() }.getOrDefault(emptyList())
+            val home = try {
+                innerTube.fetchHomeSongs()
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }
             val charts = if (home.size < limit) {
-                runCatching { innerTube.fetchCharts() }.getOrDefault(emptyList())
+                try {
+                    innerTube.fetchCharts()
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    emptyList()
+                }
             } else emptyList()
             (home + charts).map { it.toGeneratedTrack() }.distinctBy { it.key }.take(limit)
-        } catch (_: Exception) { emptyList() }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
     }
 
     /**
@@ -257,7 +280,9 @@ class GenerateRepository @Inject constructor(
         for (seed in seeds.take(3)) {
             try {
                 radio += fetchYouTubeRadio(seed.name, seed.artist, seed.youtubeVideoIdOrNull(), limit = 12)
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
             if (radio.size >= limit) break
         }
         val charts = publicChartsFallback(limit)
@@ -286,7 +311,10 @@ class GenerateRepository @Inject constructor(
             async(Dispatchers.IO) {
                 try {
                     fetchYouTubeRadio(seed.name, seed.artist, seed.youtubeVideoIdOrNull(), limit = 20)
-                } catch (_: Exception) { emptyList() }
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    emptyList()
+                }
             }
         }
         val radio = jobs.awaitAll().flatten()
@@ -302,7 +330,13 @@ class GenerateRepository @Inject constructor(
             pool += charts
         }
         // Last.fm is strictly supplementary and only when connected.
-        if (pool.size < target && runCatching { isLastFmAvailable() }.getOrDefault(false)) {
+        val lastFmReady = try {
+            isLastFmAvailable()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            false
+        }
+        if (pool.size < target && lastFmReady) {
             for (seed in cleanSeeds.take(2)) {
                 try {
                     val result = call(
@@ -311,7 +345,9 @@ class GenerateRepository @Inject constructor(
                     val extra = GenerateJson.normalise(result["similartracks"]?.jsonObject?.get("track"))
                     val known = pool.mapTo(mutableSetOf()) { it.key }
                     pool += extra.filter { it.key !in known }
-                } catch (_: Exception) { }
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                }
                 if (pool.size >= target) break
             }
         }
@@ -332,17 +368,23 @@ class GenerateRepository @Inject constructor(
         // 2. Direct search "$track $artist"
         val query1 = listOf(track, artist).filter { it.isNotBlank() }.joinToString(" ")
         if (query1.isNotBlank()) {
-            runCatching {
+            try {
                 innerTube.searchSongs(query1, limit = 5, prefetchStreams = false)
-            }.getOrNull()?.firstOrNull()?.videoId?.let { return it }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                null
+            }?.firstOrNull()?.videoId?.let { return it }
         }
 
         // 3. Direct search "$artist $track"
         val query2 = listOf(artist, track).filter { it.isNotBlank() }.joinToString(" ")
         if (query2.isNotBlank() && query2 != query1) {
-            runCatching {
+            try {
                 innerTube.searchSongs(query2, limit = 5, prefetchStreams = false)
-            }.getOrNull()?.firstOrNull()?.videoId?.let { return it }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                null
+            }?.firstOrNull()?.videoId?.let { return it }
         }
 
         return null
@@ -419,9 +461,8 @@ class GenerateRepository @Inject constructor(
                 async(Dispatchers.IO) {
                     try {
                         fetchYouTubeRadio(seed.name, seed.artist, seed.youtubeVideoIdOrNull(), perSeedLimit)
-                    } catch (cancellation: CancellationException) {
-                        throw cancellation
                     } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
                         emptyList()
                     }
                 }
@@ -459,6 +500,7 @@ class GenerateRepository @Inject constructor(
                     .mapTo(mutableSetOf()) { it.trackKey }) + track.key
                 true
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.e(TAG, "Failed to exclude track from recommendations", e)
                 false
             }
@@ -475,9 +517,8 @@ class GenerateRepository @Inject constructor(
                 playlistRepository.getAll().flatMapTo(mutableSetOf()) { playlist ->
                     playlist.tracks.map { it.key }
                 }.also { savedPlaylistKeysCache = it }
-            } catch (error: CancellationException) {
-                throw error
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "Could not read saved-playlist tracks", error)
                 emptySet()
             }
@@ -521,6 +562,7 @@ class GenerateRepository @Inject constructor(
                 recommendationExclusionDao.getAll().mapTo(mutableSetOf()) { it.trackKey }
                     .also { exclusionKeysCache = it }
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.e(TAG, "Recommendation-exclusion read failed", e)
                 emptySet()
             }
@@ -539,6 +581,7 @@ class GenerateRepository @Inject constructor(
             recommendationExclusionDao.clear()
             exclusionKeysCache = emptySet()
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Log.e(TAG, "Failed to clear recommendation exclusions", e)
         }
     }
@@ -553,6 +596,7 @@ class GenerateRepository @Inject constructor(
             exclusionKeysCache = exclusionKeysCache?.minus(trackKey)
             true
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Log.e(TAG, "Failed to restore excluded recommendation", e)
             false
         }
@@ -570,9 +614,8 @@ class GenerateRepository @Inject constructor(
             val result = call(mapOf("method" to "chart.gettoptracks", "limit" to (limit * 2).coerceAtLeast(limit).toString(), "page" to page.toString()))
             val tracks = GenerateJson.normalise(result["tracks"]?.jsonObject?.get("track"))
             filterPlayable(shuffle(filterRecommendationExclusions(tracks))).take(limit)
-        } catch (cancellation: CancellationException) {
-            throw cancellation
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             emptyList()
         }
         if (lastFm.isNotEmpty()) return lastFm
@@ -595,6 +638,7 @@ class GenerateRepository @Inject constructor(
             val playable = filterPlayable(shuffle(filterRecommendationExclusions(tracks))).take(limit)
             if (playable.isNotEmpty()) playable else fetchChartTracks(limit)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             fetchChartTracks(limit)
         }
     }
@@ -614,6 +658,7 @@ class GenerateRepository @Inject constructor(
             ).take(limit)
             if (tracks.isNotEmpty()) tracks else fetchChartTracks(limit)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             fetchChartTracks(limit)
         }
     }
@@ -658,9 +703,8 @@ class GenerateRepository @Inject constructor(
                     }
                 }
                 youtubeTracks = list
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "YouTube Music radio error", error)
             }
         }
@@ -672,9 +716,8 @@ class GenerateRepository @Inject constructor(
                     mapOf("method" to "track.getsimilar", "track" to track, "artist" to artist, "limit" to "100"),
                 )
                 GenerateJson.normalise(result["similartracks"]?.jsonObject?.get("track")).shuffled()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "Last.fm similar-track fallback unavailable", error)
                 emptyList()
             }
@@ -759,18 +802,16 @@ class GenerateRepository @Inject constructor(
                                     ),
                                 )
                                 GenerateJson.normalise(response["toptracks"]?.jsonObject?.get("track"))
-                            } catch (cancellation: CancellationException) {
-                                throw cancellation
                             } catch (error: Exception) {
+                                currentCoroutineContext().ensureActive()
                                 Log.d(TAG, "artist.gettoptracks failed for $similarArtist", error)
                                 emptyList()
                             }
                         }
                     }.awaitAll().flatten()
                 }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "Last.fm similar-artist source unavailable", error)
                 emptyList()
             }
@@ -787,9 +828,8 @@ class GenerateRepository @Inject constructor(
                     durationSeconds = seed.durationSeconds,
                 )
                 related.map { it.toGeneratedTrack() }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "YouTube artist radio source unavailable", error)
                 emptyList()
             }
@@ -804,9 +844,8 @@ class GenerateRepository @Inject constructor(
                 val page = (1..8).random()
                 val result = call(mapOf("method" to "tag.gettoptracks", "tag" to tag, "limit" to minOf(limit * 3, 100).toString(), "page" to page.toString()))
                 GenerateJson.normalise(result["tracks"]?.jsonObject?.get("track")).shuffled()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "Last.fm tag source unavailable", error)
                 emptyList()
             }
@@ -816,9 +855,8 @@ class GenerateRepository @Inject constructor(
                 innerTube.searchSongs("$tag music", minOf(limit * 2, 60), prefetchStreams = false)
                     .map { it.toGeneratedTrack() }
                     .shuffled()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "YouTube tag source unavailable", error)
                 emptyList()
             }
@@ -833,9 +871,19 @@ class GenerateRepository @Inject constructor(
         onProgress("Discovering tracks for you\u2026")
         data class Weighted(val track: GeneratedTrack, val weight: Int)
         val weighted = mutableListOf<Weighted>()
-        val tasteProfile = runCatching { tasteProfileProvider.get() }.getOrNull()
+        val tasteProfile = try {
+            tasteProfileProvider.get()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
         var topArtists: List<String> = tasteProfile?.topArtistsRaw.orEmpty()
-        val lastFmAvailable = runCatching { isLastFmAvailable() }.getOrDefault(false)
+        val lastFmAvailable = try {
+            isLastFmAvailable()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            false
+        }
 
         // ── Primary engine: YouTube Music (personal mixes, taste signals,
         //    related radio) + local Room seeds. Last.fm below is strictly
@@ -846,9 +894,8 @@ class GenerateRepository @Inject constructor(
                     tasteProfile?.ytMusicRecentRaw.orEmpty() + tasteProfile?.ytMusicLikedRaw.orEmpty(),
                 limit = maxOf(20, total).coerceAtMost(40),
             )
-        } catch (cancellation: CancellationException) {
-            throw cancellation
         } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
             Log.d(TAG, "YouTube mix source unavailable", error)
             emptyList()
         }
@@ -859,14 +906,19 @@ class GenerateRepository @Inject constructor(
             kotlinx.coroutines.coroutineScope {
                 mixes.map { mix ->
                     async(Dispatchers.IO) {
-                        runCatching { innerTube.fetchPlaylist(mix.id, maxTracks = 6)?.tracks.orEmpty() }
-                            .getOrDefault(emptyList())
+                        try {
+                            innerTube.fetchPlaylist(mix.id, maxTracks = 6)?.tracks.orEmpty()
+                        } catch (_: Exception) {
+                            currentCoroutineContext().ensureActive()
+                            emptyList()
+                        }
                     }
                 }.awaitAll().flatten()
             }.map { it.toGeneratedTrack() }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (_: Exception) { emptyList() }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
 
         // Weight 4: personal YT mixes + taste feed + discovery radio (primary).
         (tasteProfile?.ytMusicFeedRaw.orEmpty() + homeMixSeeds + youtubeDiscovery)
@@ -876,8 +928,12 @@ class GenerateRepository @Inject constructor(
             .forEach { weighted += Weighted(it, 4) }
 
         // Weight 3: local Room seeds (liked + saved) keep guest/offline personal.
-        runCatching { localSeedPool(limit = 12) }.getOrDefault(emptyList())
-            .shuffled().take(8).forEach { weighted += Weighted(it, 3) }
+        try {
+            localSeedPool(limit = 12)
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }.shuffled().take(8).forEach { weighted += Weighted(it, 3) }
 
         // Bucket A — weight 3: recent plays + similar (Last.fm supplementary only)
         if (lastFmAvailable) {
@@ -897,6 +953,7 @@ class GenerateRepository @Inject constructor(
                             val d = call(mapOf("method" to "track.getsimilar", "track" to t.name, "artist" to t.artist, "limit" to kotlin.math.ceil(total / 6.0).toInt().toString()))
                             GenerateJson.normalise(d["similartracks"]?.jsonObject?.get("track"))
                         } catch (e: Exception) {
+                            currentCoroutineContext().ensureActive()
                             Log.d(TAG, "fetchMix similar-to-recent miss", e)
                             emptyList()
                         }
@@ -904,7 +961,10 @@ class GenerateRepository @Inject constructor(
                 }.awaitAll().flatten()
             }
             similarToRecent.forEach { weighted += Weighted(it, 3) }
-        } catch (e: Exception) { Log.d(TAG, "fetchMix bucket A miss", e) }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.d(TAG, "fetchMix bucket A miss", e)
+        }
         } // end Last.fm Bucket A (supplementary only)
 
         // ── YouTube taste expansion (primary): each YT seed grows its own
@@ -922,6 +982,7 @@ class GenerateRepository @Inject constructor(
                     try {
                         fetchYouTubeRadio(seed.name, seed.artist, seed.youtubeVideoIdOrNull(), limit = 12)
                     } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
                         emptyList()
                     }
                 }
@@ -937,7 +998,10 @@ class GenerateRepository @Inject constructor(
             val period = if (r < 0.4) "1month" else if (r < 0.7) "3month" else if (r < 0.9) "6month" else "12month"
             val topD = call(mapOf("method" to "user.gettoptracks", "user" to username(), "period" to period, "limit" to "30"))
             GenerateJson.normalise(topD["toptracks"]?.jsonObject?.get("track")).forEach { weighted += Weighted(it, 2) }
-        } catch (e: Exception) { Log.d(TAG, "fetchMix bucket B miss", e) }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.d(TAG, "fetchMix bucket B miss", e)
+        }
 
         // Bucket B2 — weight 2: top artists -> similar-artist top tracks
         try {
@@ -946,7 +1010,10 @@ class GenerateRepository @Inject constructor(
             val d = call(mapOf("method" to "user.gettopartists", "user" to username(), "period" to period, "limit" to "30"))
             val lastFmTopArtists = GenerateJson.namesOf(d["topartists"]?.jsonObject?.get("artist"))
             if (lastFmTopArtists.isNotEmpty()) topArtists = lastFmTopArtists
-        } catch (e: Exception) { Log.d(TAG, "fetchMix bucket B2 top-artists miss", e) }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.d(TAG, "fetchMix bucket B2 top-artists miss", e)
+        }
 
         val bucketB2 = coroutineScope {
             topArtists.shuffled().take(3).map { artist ->
@@ -964,6 +1031,7 @@ class GenerateRepository @Inject constructor(
                                         val d = call(mapOf("method" to "artist.gettoptracks", "artist" to saName, "limit" to maxOf(4, kotlin.math.ceil(total / 12.0).toInt()).toString(), "page" to page.toString()))
                                         GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track"))
                                     } catch (e: Exception) {
+                                        currentCoroutineContext().ensureActive()
                                         Log.d(TAG, "fetchMix similar-artist toptracks miss", e)
                                         emptyList()
                                     }
@@ -971,7 +1039,10 @@ class GenerateRepository @Inject constructor(
                             }.awaitAll().flatten()
                         }
                         perArtist.forEach { result += Weighted(it, 2) }
-                    } catch (e: Exception) { Log.d(TAG, "fetchMix artist.getsimilar miss for $artist", e) }
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        Log.d(TAG, "fetchMix artist.getsimilar miss for $artist", e)
+                    }
                     result
                 }
             }.awaitAll().flatten()
@@ -990,14 +1061,21 @@ class GenerateRepository @Inject constructor(
                     val td2 = call(mapOf("method" to "tag.gettoptracks", "tag" to tag, "limit" to kotlin.math.ceil(total * 0.4).toInt().toString(), "page" to page.toString()))
                     GenerateJson.normalise(td2["tracks"]?.jsonObject?.get("track")).forEach { weighted += Weighted(it, 1) }
                 }
-            } catch (e: Exception) { Log.d(TAG, "fetchMix bucket C miss", e) }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                Log.d(TAG, "fetchMix bucket C miss", e)
+            }
         }
         } // end Last.fm Buckets B/B2/C (supplementary only)
 
         // Guest/offline pad: public charts keep the mix full when taste is thin.
         if (weighted.size < total) {
-            runCatching { publicChartsFallback(total) }.getOrDefault(emptyList())
-                .forEach { weighted += Weighted(it, 1) }
+            try {
+                publicChartsFallback(total)
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }.forEach { weighted += Weighted(it, 1) }
         }
 
         onProgress("Curating your personalised mix\u2026")
@@ -1037,13 +1115,19 @@ class GenerateRepository @Inject constructor(
                 val seed = pool.shuffled().firstOrNull()
                     ?: weighted.map { it.track }.shuffled().firstOrNull()
                 if (seed != null) {
-                    val extra = runCatching {
+                    val extra = try {
                         fetchYouTubeRadio(seed.name, seed.artist, seed.youtubeVideoIdOrNull(), limit = total)
-                    }.getOrDefault(emptyList())
+                    } catch (_: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        emptyList()
+                    }
                     val known = pool.mapTo(mutableSetOf()) { it.key }
                     pool = pool + extra.filter { it.key !in known }
                 }
-            } catch (e: Exception) { Log.d(TAG, "fetchMix YT fallback miss", e) }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                Log.d(TAG, "fetchMix YT fallback miss", e)
+            }
         }
 
         // Fallback 2: Last.fm similar artists only when connected.
@@ -1056,14 +1140,25 @@ class GenerateRepository @Inject constructor(
                     try {
                         val d = call(mapOf("method" to "artist.gettoptracks", "artist" to saName, "limit" to "6"))
                         pool = pool + GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track"))
-                    } catch (e: Exception) { Log.d(TAG, "fetchMix fallback similar-artist miss", e) }
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        Log.d(TAG, "fetchMix fallback similar-artist miss", e)
+                    }
                 }
-            } catch (e: Exception) { Log.d(TAG, "fetchMix fallback miss", e) }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                Log.d(TAG, "fetchMix fallback miss", e)
+            }
         }
 
         // Fallback 3: public charts guarantee a full mix for guest/offline.
         if (pool.size < total) {
-            val charts = runCatching { publicChartsFallback(total * 2) }.getOrDefault(emptyList())
+            val charts = try {
+                publicChartsFallback(total * 2)
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }
             val known = pool.mapTo(mutableSetOf()) { it.key }
             pool = pool + charts.filter { it.key !in known }
         }
@@ -1107,12 +1202,14 @@ class GenerateRepository @Inject constructor(
                                     val d = call(mapOf("method" to "artist.gettoptracks", "artist" to sa, "limit" to "8", "page" to page.toString()))
                                     GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track"))
                                 } catch (_: Exception) {
+                                    currentCoroutineContext().ensureActive()
                                     emptyList()
                                 }
                             }
                         }.awaitAll().flatten()
                     }
                 } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
                     emptyList()
                 }
             }
@@ -1125,6 +1222,7 @@ class GenerateRepository @Inject constructor(
                     val d = call(mapOf("method" to "track.getsimilar", "track" to seed.name, "artist" to seed.artist, "limit" to "12"))
                     GenerateJson.normalise(d["similartracks"]?.jsonObject?.get("track"))
                 } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
                     emptyList()
                 }
             }
@@ -1140,6 +1238,7 @@ class GenerateRepository @Inject constructor(
                     val d = call(mapOf("method" to "artist.gettoptracks", "artist" to artist, "limit" to "8", "page" to page.toString()))
                     GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track"))
                 } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
                     emptyList()
                 }
             }
@@ -1156,9 +1255,8 @@ class GenerateRepository @Inject constructor(
                         seedVideoId = seed.youtubeVideoIdOrNull(),
                         limit = 14,
                     )
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
                 } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
                     emptyList()
                 }
             }
@@ -1185,18 +1283,22 @@ class GenerateRepository @Inject constructor(
                                             val td2 = call(mapOf("method" to "tag.gettoptracks", "tag" to tag, "limit" to "10", "page" to page.toString()))
                                             GenerateJson.normalise(td2["tracks"]?.jsonObject?.get("track"))
                                         } catch (_: Exception) {
+                                            currentCoroutineContext().ensureActive()
                                             emptyList()
                                         }
                                     }
                                 }.awaitAll().flatten()
                             }
                         } catch (_: Exception) {
+                            currentCoroutineContext().ensureActive()
                             emptyList()
                         }
                     }
                 }
                 pool.addAll(tagJobs.awaitAll().flatten())
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
 
         // Fresh, de-duplicated candidates only — the source playlist's own
@@ -1234,6 +1336,7 @@ class GenerateRepository @Inject constructor(
                                 val d = call(mapOf("method" to "artist.getsimilar", "artist" to artist, "limit" to "20"))
                                 GenerateJson.namesOf(d["similarartists"]?.jsonObject?.get("artist")).shuffled().take(3)
                             } catch (_: Exception) {
+                                currentCoroutineContext().ensureActive()
                                 emptyList()
                             }
                         }
@@ -1246,6 +1349,7 @@ class GenerateRepository @Inject constructor(
                                 val d = call(mapOf("method" to "artist.gettoptracks", "artist" to sa, "limit" to "6"))
                                 GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track"))
                             } catch (_: Exception) {
+                                currentCoroutineContext().ensureActive()
                                 emptyList()
                             }
                         }
@@ -1256,10 +1360,17 @@ class GenerateRepository @Inject constructor(
                 )
                 val seen = result.mapTo(mutableSetOf()) { it.key }
                 result = result + extraCandidates.filter { seen.add(it.key) }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
         if (result.size < minSize) {
-            runCatching { fetchChartTracks(minSize * 2) }.getOrDefault(emptyList())
+            try {
+                fetchChartTracks(minSize * 2)
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }
                 .filterNot { it.key in originalKeys || result.any { r -> r.key == it.key } }
                 .let { filler -> result = (result + filler) }
         }
@@ -1283,12 +1394,14 @@ class GenerateRepository @Inject constructor(
                                     val d = call(mapOf("method" to "artist.gettoptracks", "artist" to sa, "limit" to "6", "page" to page.toString()))
                                     GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track"))
                                 } catch (_: Exception) {
+                                    currentCoroutineContext().ensureActive()
                                     emptyList()
                                 }
                             }
                         }.awaitAll().flatten()
                     }
                 } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
                     emptyList()
                 }
             }
@@ -1299,7 +1412,9 @@ class GenerateRepository @Inject constructor(
             try {
                 val mix = fetchMix(count)
                 pool.addAll(mix)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
         val allowed = filterRecommendationExclusions(pool)
         precheck(shuffle(allowed)).take(count).ifEmpty { deduplicate(allowed).take(count) }
@@ -1314,7 +1429,12 @@ class GenerateRepository @Inject constructor(
     ): List<GeneratedTrack> = kotlinx.coroutines.supervisorScope {
         onProgress("Building your taste profile\u2026")
         val profile = tasteProfileProvider.get()
-        val lastFmAvailable = runCatching { isLastFmAvailable() }.getOrDefault(false)
+        val lastFmAvailable = try {
+            isLastFmAvailable()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            false
+        }
         // Primary: YouTube Music discovery from full taste (YT + local seeds).
         val youtubeDeferred = async(Dispatchers.IO) {
             try {
@@ -1323,9 +1443,8 @@ class GenerateRepository @Inject constructor(
                 val discovery = fetchYouTubeDiscovery(seeds, total * 2)
                 val local = localSeedPool(limit = total)
                 (discovery + local).distinctBy { it.key }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "YouTube recommendation source unavailable", error)
                 emptyList()
             }
@@ -1337,7 +1456,10 @@ class GenerateRepository @Inject constructor(
             try {
                 val lovedRes = call(mapOf("method" to "user.getlovedtracks", "user" to username(), "limit" to "200"))
                 GenerateJson.normalise(lovedRes["lovedtracks"]?.jsonObject?.get("track")).forEach { blacklist.add(it.key) }
-            } catch (e: Exception) { Log.d(TAG, "fetchRecommendations loved-tracks miss", e) }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                Log.d(TAG, "fetchRecommendations loved-tracks miss", e)
+            }
         }
         val savedPlaylistKeys = savedPlaylistTrackKeys()
 
@@ -1357,9 +1479,8 @@ class GenerateRepository @Inject constructor(
                     savedPlaylistKeys,
                     youtubeCandidates = youtubeDeferred.await().filterNot { it.key in blacklist },
                 )
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (error: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "Last.fm recommendation engine unavailable", error)
                 emptyList()
             }
@@ -1370,7 +1491,12 @@ class GenerateRepository @Inject constructor(
         val youtube = if (lastFmAvailable) youtubeDeferred.await() else {
             // Already awaited inside engine.run above when connected; for
             // guest we await here (deferred is complete, no extra cost).
-            runCatching { youtubeDeferred.await() }.getOrDefault(emptyList())
+            try {
+                youtubeDeferred.await()
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }
         }
         val youtubeFresh = youtube.filterNot { it.key in blacklist }
         // YouTube-first: YT leads, Last.fm fills only when connected.
@@ -1384,7 +1510,12 @@ class GenerateRepository @Inject constructor(
                 innerTube,
                 recommendationRepository,
             )
-            val tasteSuggestions = runCatching { localEngine.run(total) }.getOrDefault(emptyList()).filterNot { it.key in blacklist }
+            val tasteSuggestions = try {
+                localEngine.run(total)
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }.filterNot { it.key in blacklist }
             val fallback = if (youtubeFresh.size + tasteSuggestions.size < total) {
                 fetchLocalFallbackMix(total).filterNot { it.key in blacklist }
             } else emptyList()
@@ -1435,9 +1566,8 @@ class GenerateRepository @Inject constructor(
                 val result = call(params)
                 val raw = result["results"]?.jsonObject?.get("trackmatches")?.jsonObject?.get("track")
                 GenerateJson.normalise(raw)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
                 emptyList()
             }
         }
@@ -1445,9 +1575,8 @@ class GenerateRepository @Inject constructor(
             try {
                 innerTube.searchSongs(listOfNotNull(artist, track).joinToString(" "), 15, prefetchStreams = false)
                     .map { it.toGeneratedTrack() }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
                 emptyList()
             }
         }
@@ -1460,18 +1589,16 @@ class GenerateRepository @Inject constructor(
                 val result = call(mapOf("method" to "artist.search", "artist" to artist, "limit" to "15"))
                 val raw = result["results"]?.jsonObject?.get("artistmatches")?.jsonObject?.get("artist")
                 GenerateJson.namesOf(raw)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
                 emptyList()
             }
         }
         val youtube = async(Dispatchers.IO) {
             try {
                 innerTube.searchArtists(artist, 15).map { it.name }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
             } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
                 emptyList()
             }
         }
@@ -1499,8 +1626,18 @@ class GenerateRepository @Inject constructor(
     ): List<GeneratedTrack> = kotlinx.coroutines.supervisorScope {
         onProgress("Building your taste profile and history footprint\u2026")
 
-        val tasteProfile = runCatching { tasteProfileProvider.get() }.getOrNull()
-        val lastFmAvailable = runCatching { isLastFmAvailable() }.getOrDefault(false)
+        val tasteProfile = try {
+            tasteProfileProvider.get()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+        val lastFmAvailable = try {
+            isLastFmAvailable()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            false
+        }
 
         val heardKeys = mutableSetOf<String>()
         val heardVideoIds = mutableSetOf<String>()
@@ -1539,22 +1676,42 @@ class GenerateRepository @Inject constructor(
         }
 
         // 2. Room: Recommendation exclusions
-        runCatching { recommendationExclusionKeys() }.getOrDefault(emptySet()).forEach {
+        try {
+            recommendationExclusionKeys()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptySet()
+        }.forEach {
             heardKeys.add(it.lowercase())
         }
 
         // 3. Room: Saved playlists and liked songs
-        runCatching { playlistRepository.getAll() }.getOrDefault(emptyList()).forEach { playlist ->
+        try {
+            playlistRepository.getAll()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }.forEach { playlist ->
             playlist.tracks.forEach { recordHeard(it.name, it.artist, it.youtubeVideoIdOrNull(), it.key) }
         }
 
         // 4. Room: Song play stats (tracks played locally in Nexora)
-        runCatching { songPlayStatsDao.getAllTrackKeys() }.getOrDefault(emptyList()).forEach {
+        try {
+            songPlayStatsDao.getAllTrackKeys()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }.forEach {
             heardKeys.add(it.lowercase())
         }
 
         // 5. Room: Downloaded tracks
-        runCatching { downloadedTrackDao.getAllList() }.getOrDefault(emptyList()).forEach {
+        try {
+            downloadedTrackDao.getAllList()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }.forEach {
             recordHeard(it.title, it.artist, null, it.trackKey)
         }
 
@@ -1566,6 +1723,7 @@ class GenerateRepository @Inject constructor(
                     recordHeard(it.name, it.artist, it.youtubeVideoIdOrNull(), it.key)
                 }
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "fetchNeverHeardTracks loved tracks fetch failed", e)
             }
             try {
@@ -1575,6 +1733,7 @@ class GenerateRepository @Inject constructor(
                     recordHeard(it.name, it.artist, it.youtubeVideoIdOrNull(), it.key)
                 }
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "fetchNeverHeardTracks recent tracks fetch failed", e)
             }
         }
@@ -1632,6 +1791,7 @@ class GenerateRepository @Inject constructor(
                 val discovery = fetchYouTubeDiscovery(tasteTracks.shuffled().take(10), limit = maxOf(40, total * 3))
                 candidatePool.addAll(discovery)
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "Never-heard YT discovery failed", e)
             }
         }
@@ -1645,6 +1805,7 @@ class GenerateRepository @Inject constructor(
                         onProgress("Exploring artists similar to $artist\u2026")
                         fetchSimilarArtistTracks(artist, limit = 12)
                     } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
                         emptyList()
                     }
                 }
@@ -1660,6 +1821,7 @@ class GenerateRepository @Inject constructor(
                     try {
                         fetchYouTubeRadio(seed.name, seed.artist, seed.youtubeVideoIdOrNull(), limit = 15)
                     } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
                         emptyList()
                     }
                 }
@@ -1676,6 +1838,7 @@ class GenerateRepository @Inject constructor(
                     val tagTracks = fetchTagTracks(tag, limit = 20)
                     candidatePool.addAll(tagTracks)
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(TAG, "Never-heard tag tracks failed", e)
                 }
             }
@@ -1694,6 +1857,7 @@ class GenerateRepository @Inject constructor(
                     try {
                         fetchYouTubeRadio(seed.name, seed.artist, seed.youtubeVideoIdOrNull(), limit = 15)
                     } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
                         emptyList()
                     }
                 }

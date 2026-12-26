@@ -3,105 +3,117 @@ package com.lastwave.app.playback
 import com.lastwave.app.data.local.EqualizerSettings
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.tanh
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /**
  * Native bass boost for the Float32 chain, replacing the platform BassBoost
- * effect that the native path never reached.
+ * effect on the native path.
  *
- * Three pieces, from the classic bass-enhancement recipe:
- *  1. A low-shelf biquad at 100 Hz (Q 0.707) lifting everything below the
- *     shelf by up to +6 dB, scaled by the equalizer sheet's Bass boost
- *     strength (0-100). Coefficients are rebuilt from a smoothed gain so
- *     moving the slider never clicks.
- *  2. A beat punch: a fast/slow envelope pair on the boosted low band; when
- *     a kick or bass note attacks, a short extra lift (about 150 ms) makes
- *     the hit land harder without raising the average level.
- *  3. A soft second harmonic of the low band, so small speakers are heard
- *     reproducing bass they cannot physically produce.
+ * Three pieces:
+ *  1. A double-precision DF2T low-shelf biquad at 100 Hz (Q 0.707) lifting
+ *     everything below the shelf by up to +4 dB, scaled by the equalizer
+ *     sheet's Bass boost strength (0-100) with sample-rate-invariant smoothing.
+ *  2. A beat punch: a fast/slow envelope pair on the low band; when a kick
+ *     or bass note attacks, a short extra lift makes the hit land harder
+ *     without raising the average level.
+ *  3. A soft DC-blocked second harmonic derived strictly from the <=120 Hz
+ *     low-passed bass band (with gentle tanh protection), avoiding full-band
+ *     intermodulation distortion.
  *
  * Runs before the virtualizer and the per-song 8D / 16D spatializer; mono
- * sources are processed on both channels identically; bit-perfect output
- * skips the whole DSP chain.
+ * sources are processed cleanly; bit-perfect output skips the whole DSP chain.
  */
 class BassBoostStage(
     settings: Flow<EqualizerSettings>,
     scope: CoroutineScope,
 ) {
     @Volatile private var targetGainDb = 0f
+    @Volatile private var strength = 0f
+
     private var appliedGainDb = 0f
-    private var strength = 0f
+    private var lastCoeffGainDb = Float.NaN
+    private var wetMix = 0f
+    private var coeffFrameCounter = 0
 
     private var sampleRateHz = 0
-    private var b0 = 1f
-    private var b1 = 0f
-    private var b2 = 0f
-    private var a1 = 0f
-    private var a2 = 0f
+    private val shelfL = DoubleBiquad()
+    private val shelfR = DoubleBiquad()
+    private val harmLowPass = DoubleBiquad()
 
-    private var x1L = 0f
-    private var x2L = 0f
-    private var y1L = 0f
-    private var y2L = 0f
-    private var x1R = 0f
-    private var x2R = 0f
-    private var y1R = 0f
-    private var y2R = 0f
-
+    private var harmDcState = 0f
+    private var harmDcAlpha = 0f
+    private var gainAlpha = 0f
+    private var wetAlpha = 0f
+    private var fastDecay = 0.9965f
+    private var slowRise = 0.00002f
+    private var punchAlpha = 0f
     private var fastEnv = 0f
     private var slowEnv = 0f
     private var punch = 0f
-    private var fastDecay = 0.9965f
-    private var slowRise = 0.00002f
 
     init {
         scope.launch {
             settings.collect { s ->
-                strength = s.bassStrength.coerceIn(0, 100) / 100f
-                targetGainDb = if (s.bassEnabled && strength > 0f) strength * 4f else 0f
+                val clamped = s.bassStrength.coerceIn(0, 100) / 100f
+                strength = clamped
+                targetGainDb = if (s.bassEnabled && clamped > 0f) clamped * MAX_BOOST_DB else 0f
             }
         }
     }
 
-    private fun rebuildCoefficients(gainDb: Float) {
-        val sr = sampleRateHz
-        if (sr <= 0) return
-        val a = Math.pow(10.0, gainDb / 40.0).toFloat()
-        val w0 = (2.0 * Math.PI * BASS_SHELF_HZ / sr).toFloat()
-        val cosW0 = kotlin.math.cos(w0)
-        val alpha = kotlin.math.sin(w0) * 0.5f * kotlin.math.sqrt(2f)
-        val sqrtA = kotlin.math.sqrt(a)
-        val a0 = (a + 1) + (a - 1) * cosW0 + 2 * sqrtA * alpha
-        b0 = (a * ((a + 1) - (a - 1) * cosW0 + 2 * sqrtA * alpha)) / a0
-        b1 = (2 * a * ((a - 1) - (a + 1) * cosW0)) / a0
-        b2 = (a * ((a + 1) - (a - 1) * cosW0 - 2 * sqrtA * alpha)) / a0
-        a1 = (-2 * ((a - 1) + (a + 1) * cosW0)) / a0
-        a2 = ((a + 1) + (a - 1) * cosW0 - 2 * sqrtA * alpha) / a0
+    private fun clearState() {
+        shelfL.reset()
+        shelfR.reset()
+        harmLowPass.reset()
+        harmDcState = 0f
+        fastEnv = 0f
+        slowEnv = 0f
+        punch = 0f
+        appliedGainDb = 0f
+        lastCoeffGainDb = Float.NaN
+        wetMix = 0f
+        coeffFrameCounter = 0
+    }
+
+    private fun updateShelfCoefficients(gainDb: Float) {
+        if (sampleRateHz <= 0) return
+        shelfL.setLowShelf(sampleRateHz, BASS_SHELF_HZ, gainDb.toDouble(), DoubleBiquad.BUTTERWORTH_Q)
+        shelfR.setLowShelf(sampleRateHz, BASS_SHELF_HZ, gainDb.toDouble(), DoubleBiquad.BUTTERWORTH_Q)
+        lastCoeffGainDb = gainDb
     }
 
     fun process(output: ByteBuffer, channelCount: Int, sampleRateHz: Int) {
-        if (sampleRateHz <= 0) return
+        if (sampleRateHz <= 0 || channelCount <= 0) return
         if (sampleRateHz != this.sampleRateHz) {
             this.sampleRateHz = sampleRateHz
-            fastDecay = Math.exp(-1.0 / (0.006 * sampleRateHz)).toFloat()
-            slowRise = (1.0 / (0.250 * sampleRateHz)).toFloat()
-            rebuildCoefficients(appliedGainDb)
+            clearState()
+            harmLowPass.setLowPass(sampleRateHz, HARMONIC_LP_HZ, DoubleBiquad.BUTTERWORTH_Q)
+            harmDcAlpha = onePoleAlpha(sampleRateHz, HARMONIC_DC_HP_HZ)
+            gainAlpha = timeConstantAlpha(sampleRateHz, GAIN_SMOOTH_SEC)
+            wetAlpha = timeConstantAlpha(sampleRateHz, WET_SMOOTH_SEC)
+            fastDecay = exp(-1.0 / (0.006 * sampleRateHz)).toFloat()
+            slowRise = timeConstantAlpha(sampleRateHz, 0.250)
+            punchAlpha = timeConstantAlpha(sampleRateHz, PUNCH_SMOOTH_SEC)
+            updateShelfCoefficients(0f)
         }
+
+        val targetGain = targetGainDb
+        val activeTarget = targetGain > 0.01f
+        if (!activeTarget && wetMix <= 0f && appliedGainDb <= 0.01f) {
+            return
+        }
+        val targetWet = if (activeTarget) 1f else 0f
+        val punchStrength = strength
+        val harmonicAmount = 0.03f * punchStrength
         val isStereo = channelCount == 2
 
-        // Slide the shelf gain toward its target; at roughly one step per
-        // buffer this takes about half a second and never clicks.
-        if (kotlin.math.abs(targetGainDb - appliedGainDb) > 0.05f) {
-            appliedGainDb += (targetGainDb - appliedGainDb) * 0.06f
-            rebuildCoefficients(appliedGainDb)
-        }
-        val boosting = appliedGainDb > 0.05f || targetGainDb > 0.05f
-        if (!boosting) return
-
-        val punchStrength = strength
-        val harmonicAmount = 0.02f * strength
         val originalOrder = output.order()
         try {
             output.order(ByteOrder.LITTLE_ENDIAN)
@@ -109,48 +121,90 @@ class BassBoostStage(
             val limit = output.limit()
             if (isStereo) {
                 while (p + 2 * Float.SIZE_BYTES <= limit) {
-                    val l = output.getFloat(p)
-                    val r = output.getFloat(p + Float.SIZE_BYTES)
+                    val l = flushDenormal(output.getFloat(p))
+                    val r = flushDenormal(output.getFloat(p + Float.SIZE_BYTES))
 
-                    val shelfL = b0 * l + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
-                    x2L = x1L; x1L = l; y2L = y1L; y1L = shelfL
-                    val shelfR = b0 * r + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R
-                    x2R = x1R; x1R = r; y2R = y1R; y1R = shelfR
+                    appliedGainDb += (targetGain - appliedGainDb) * gainAlpha
+                    wetMix += (targetWet - wetMix) * wetAlpha
+                    if (coeffFrameCounter++ >= COEFF_UPDATE_FRAMES ||
+                        !lastCoeffGainDb.isFinite() ||
+                        abs(appliedGainDb - lastCoeffGainDb) > 0.02f
+                    ) {
+                        coeffFrameCounter = 0
+                        updateShelfCoefficients(appliedGainDb)
+                    }
 
-                    // Beat punch: fast envelope vs slow envelope on the low band.
-                    val low = (shelfL + shelfR) * 0.5f
-                    val absLow = kotlin.math.abs(low)
-                    fastEnv = if (absLow > fastEnv) absLow else absLow + (fastEnv - absLow) * fastDecay
-                    slowEnv += (fastEnv - slowEnv) * slowRise
+                    val shelfOutL = shelfL.process(l)
+                    val shelfOutR = shelfR.process(r)
+                    val mono = (l + r) * 0.5f
+                    val lowBand = harmLowPass.process(mono)
+                    val absLow = abs(lowBand)
+                    fastEnv = flushDenormal(if (absLow > fastEnv) absLow else absLow + (fastEnv - absLow) * fastDecay)
+                    slowEnv = flushDenormal(slowEnv + (fastEnv - slowEnv) * slowRise)
                     val onset = (fastEnv - slowEnv).coerceAtLeast(0f) / (slowEnv + 0.05f)
-                    punch += ((onset.coerceAtMost(1.0f) * 0.35f) - punch) * 0.10f
+                    punch = flushDenormal(punch + ((onset.coerceAtMost(1.0f) * 0.35f) - punch) * punchAlpha)
                     val extra = 1f + punch * punchStrength * 0.05f
 
-                    // Soft second harmonic of the low band.
-                    val harm = low * kotlin.math.abs(low) * harmonicAmount
+                    // True even 2nd harmonic strictly from the <=120 Hz bass band, DC-blocked at 40 Hz.
+                    val squared = lowBand * lowBand
+                    harmDcState = flushDenormal(harmDcState + harmDcAlpha * (squared - harmDcState))
+                    val harmEven = squared - harmDcState
+                    val harm = tanh((harmEven * 2.5).coerceIn(-6.0, 6.0)).toFloat() * harmonicAmount
 
-                    val outL = (shelfL * extra + harm * 0.8f) * 0.92f
-                    val outR = (shelfR * extra + harm * 0.8f) * 0.92f
-                    output.putFloat(p, outL)
-                    output.putFloat(p + Float.SIZE_BYTES, outR)
+                    val smoothWet = 0.5f - 0.5f * cos(PI * wetMix.coerceIn(0f, 1f)).toFloat()
+                    val wetComp = 1f - 0.06f * smoothWet
+                    val wetL = (shelfOutL * extra + harm) * wetComp
+                    val wetR = (shelfOutR * extra + harm) * wetComp
+                    output.putFloat(p, flushDenormal(l + (wetL - l) * smoothWet))
+                    output.putFloat(p + Float.SIZE_BYTES, flushDenormal(r + (wetR - r) * smoothWet))
                     p += 2 * Float.SIZE_BYTES
                 }
             } else {
-                while (p + Float.SIZE_BYTES <= limit) {
-                    val x = output.getFloat(p)
-                    val shelf = b0 * x + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
-                    x2L = x1L; x1L = x; y2L = y1L; y1L = shelf
-                    val absLow = kotlin.math.abs(shelf)
-                    fastEnv = if (absLow > fastEnv) absLow else absLow + (fastEnv - absLow) * fastDecay
-                    slowEnv += (fastEnv - slowEnv) * slowRise
+                val frameBytes = channelCount * Float.SIZE_BYTES
+                while (p + frameBytes <= limit) {
+                    var sum = 0f
+                    for (ch in 0 until channelCount) {
+                        sum += flushDenormal(output.getFloat(p + ch * Float.SIZE_BYTES))
+                    }
+                    val x = sum / channelCount
+
+                    appliedGainDb += (targetGain - appliedGainDb) * gainAlpha
+                    wetMix += (targetWet - wetMix) * wetAlpha
+                    if (coeffFrameCounter++ >= COEFF_UPDATE_FRAMES ||
+                        !lastCoeffGainDb.isFinite() ||
+                        abs(appliedGainDb - lastCoeffGainDb) > 0.02f
+                    ) {
+                        coeffFrameCounter = 0
+                        updateShelfCoefficients(appliedGainDb)
+                    }
+
+                    val shelfOut = shelfL.process(x)
+                    val lowBand = harmLowPass.process(x)
+                    val absLow = abs(lowBand)
+                    fastEnv = flushDenormal(if (absLow > fastEnv) absLow else absLow + (fastEnv - absLow) * fastDecay)
+                    slowEnv = flushDenormal(slowEnv + (fastEnv - slowEnv) * slowRise)
                     val onset = (fastEnv - slowEnv).coerceAtLeast(0f) / (slowEnv + 0.05f)
-                    punch += ((onset.coerceAtMost(1.0f) * 0.35f) - punch) * 0.10f
+                    punch = flushDenormal(punch + ((onset.coerceAtMost(1.0f) * 0.35f) - punch) * punchAlpha)
                     val extra = 1f + punch * punchStrength * 0.05f
-                    val harm = shelf * kotlin.math.abs(shelf) * harmonicAmount
-                    val out = (shelf * extra + harm) * 0.92f
-                    output.putFloat(p, out)
-                    p += Float.SIZE_BYTES
+
+                    val squared = lowBand * lowBand
+                    harmDcState = flushDenormal(harmDcState + harmDcAlpha * (squared - harmDcState))
+                    val harmEven = squared - harmDcState
+                    val harm = tanh((harmEven * 2.5).coerceIn(-6.0, 6.0)).toFloat() * harmonicAmount
+
+                    val smoothWet = 0.5f - 0.5f * cos(PI * wetMix.coerceIn(0f, 1f)).toFloat()
+                    val wetComp = 1f - 0.06f * smoothWet
+                    val wet = (shelfOut * extra + harm) * wetComp
+                    val out = flushDenormal(x + (wet - x) * smoothWet)
+                    for (ch in 0 until channelCount) {
+                        output.putFloat(p + ch * Float.SIZE_BYTES, out)
+                    }
+                    p += frameBytes
                 }
+            }
+            if (!activeTarget && wetMix < BYPASS_EPSILON && appliedGainDb < 0.01f) {
+                clearState()
+                updateShelfCoefficients(0f)
             }
         } finally {
             output.order(originalOrder)
@@ -158,7 +212,14 @@ class BassBoostStage(
     }
 
     private companion object {
-        const val BASS_SHELF_HZ = 100f
-
+        const val BASS_SHELF_HZ = 100.0
+        const val MAX_BOOST_DB = 4.0f
+        const val HARMONIC_LP_HZ = 120.0
+        const val HARMONIC_DC_HP_HZ = 40.0
+        const val GAIN_SMOOTH_SEC = 0.045
+        const val WET_SMOOTH_SEC = 0.030
+        const val PUNCH_SMOOTH_SEC = 0.012
+        const val COEFF_UPDATE_FRAMES = 32
+        const val BYPASS_EPSILON = 1.0e-4f
     }
 }

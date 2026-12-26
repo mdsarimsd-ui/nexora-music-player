@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -18,6 +19,8 @@ import androidx.core.content.FileProvider
 import com.lastwave.app.data.generate.GeneratedTrack
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -104,6 +107,7 @@ class FileExportHelper @Inject constructor(
                 }
                 writeSucceeded = true
             } catch (pfdError: Exception) {
+                currentCoroutineContext().ensureActive()
                 writeSucceeded = false
             }
         }
@@ -137,6 +141,7 @@ class FileExportHelper @Inject constructor(
                 input.bufferedReader(Charsets.UTF_8).use { it.readText() }
             }
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             null
         }
     }
@@ -256,51 +261,86 @@ class FileExportHelper @Inject constructor(
 
             Result.success(Unit)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Result.failure(e)
         }
     }
 
     /**
-     * Saves a rendered card bitmap to Pictures/Nexora via MediaStore.Images
-     * with IS_PENDING handling for API 29+.
+     * Saves a rendered card bitmap to Pictures/Nexora via MediaStore.Images on
+     * API 29+ (with IS_PENDING), or directly to Pictures/Nexora with a media
+     * scan on API 24-28 where RELATIVE_PATH does not exist.
      */
     suspend fun saveImageToGallery(
         bitmap: Bitmap,
         title: String,
     ): Result<Uri> = withContext(Dispatchers.IO) {
         try {
-            val resolver = context.contentResolver
             val sanitized = sanitizeFilename(title)
             val filename = "lyrics_${sanitized}_${System.currentTimeMillis()}.png"
             val relativePath = "${Environment.DIRECTORY_PICTURES}/Nexora"
 
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
-
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                ?: throw IOException("Failed to create MediaStore entry for $filename")
-
-            resolver.openOutputStream(uri)?.use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                out.flush()
-            } ?: throw IOException("Failed to open output stream for $uri")
-
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = buildGalleryImageValues(filename, relativePath, Build.VERSION.SDK_INT)
+
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IOException("Failed to create MediaStore entry for $filename")
+
+                resolver.openOutputStream(uri)?.use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    out.flush()
+                } ?: throw IOException("Failed to open output stream for $uri")
+
                 val updateValues = ContentValues().apply {
                     put(MediaStore.Images.Media.IS_PENDING, 0)
                 }
                 resolver.update(uri, updateValues, null, null)
-            }
+                Result.success(uri)
+            } else {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!granted) throw SecurityException("Storage permission is required")
 
-            Result.success(uri)
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    PUBLIC_EXPORT_SUBDIR,
+                )
+                if (!dir.exists() && !dir.mkdirs()) throw IOException("Couldn't create ${dir.path}")
+                val file = File(dir, filename)
+                file.outputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    out.flush()
+                }
+                runCatching {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(file.absolutePath),
+                        arrayOf("image/png"),
+                        null,
+                    )
+                }
+                Result.success(Uri.fromFile(file))
+            }
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             Result.failure(e)
+        }
+    }
+
+    @android.annotation.SuppressLint("InlinedApi")
+    internal fun buildGalleryImageValues(
+        filename: String,
+        relativePath: String,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): ContentValues = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        if (sdkInt >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+            put(MediaStore.Images.Media.IS_PENDING, 1)
         }
     }
 
@@ -330,6 +370,7 @@ class FileExportHelper @Inject constructor(
                 }
                 Result.success(Unit)
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Result.failure(e)
             }
         }
@@ -339,7 +380,7 @@ class FileExportHelper @Inject constructor(
     /** Automatic mirror: written ONLY to app-private storage (no files visible
      * in Downloads). The public copy is made on demand by [writePublicPlaylistMirrorToDownloads]. */
     suspend fun writePublicPlaylistMirror(content: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val dir = File(context.filesDir, PRIVATE_MIRROR_DIR).apply { mkdirs() }
             for (name in listOf(PLAYLIST_RECOVERY_FILENAME, PLAYLIST_MIRROR_FILENAME)) {
                 val tmp = File(dir, "$name.tmp")
@@ -349,6 +390,10 @@ class FileExportHelper @Inject constructor(
                     tmp.delete()
                 }
             }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(e)
         }
     }
 
@@ -360,23 +405,33 @@ class FileExportHelper @Inject constructor(
         // Write a complete recovery generation first. If the process or
         // device stops while the primary is being replaced, startup can
         // still recover the same snapshot from this companion file.
-        runCatching {
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 writeMirrorViaMediaStore(PLAYLIST_RECOVERY_FILENAME, content)
             } else {
                 writeMirrorViaLegacyFile(PLAYLIST_RECOVERY_FILENAME, content)
             }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
         }
         persistedPlaylistMirrorUri()?.let { uri ->
-            runCatching { writeTextToUri(uri, content) }
-                .onSuccess { return@withContext Result.success(Unit) }
+            try {
+                writeTextToUri(uri, content)
+                return@withContext Result.success(Unit)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
-        runCatching {
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 writeMirrorViaMediaStore(PLAYLIST_MIRROR_FILENAME, content)
             } else {
                 writeMirrorViaLegacyFile(PLAYLIST_MIRROR_FILENAME, content)
             }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(e)
         }
     }
 
@@ -390,18 +445,32 @@ class FileExportHelper @Inject constructor(
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
             }.getOrNull()?.let { return@withContext Result.success(it) }
         }
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) readMirrorViaMediaStore(PLAYLIST_MIRROR_FILENAME)
-            else readMirrorViaLegacyFile(PLAYLIST_MIRROR_FILENAME)
+        try {
+            val content = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                readMirrorViaMediaStore(PLAYLIST_MIRROR_FILENAME)
+            } else {
+                readMirrorViaLegacyFile(PLAYLIST_MIRROR_FILENAME)
+            }
+            Result.success(content)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(e)
         }
     }
 
     suspend fun readPublicPlaylistRecovery(): Result<String?> = withContext(Dispatchers.IO) {
         runCatching { readPrivateMirror(PLAYLIST_RECOVERY_FILENAME) }.getOrNull()
             ?.let { return@withContext Result.success(it) }
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) readMirrorViaMediaStore(PLAYLIST_RECOVERY_FILENAME)
-            else readMirrorViaLegacyFile(PLAYLIST_RECOVERY_FILENAME)
+        try {
+            val content = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                readMirrorViaMediaStore(PLAYLIST_RECOVERY_FILENAME)
+            } else {
+                readMirrorViaLegacyFile(PLAYLIST_RECOVERY_FILENAME)
+            }
+            Result.success(content)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Result.failure(e)
         }
     }
 
@@ -425,6 +494,7 @@ class FileExportHelper @Inject constructor(
             .getString(MIRROR_URI_KEY, null)
             ?.let(Uri::parse)
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun publicDownloadUri(filename: String): Uri? {
         val resolver = context.contentResolver
         val candidatePaths = listOf(
@@ -450,6 +520,7 @@ class FileExportHelper @Inject constructor(
         return null
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun writeMirrorViaMediaStore(filename: String, content: String) {
         val resolver = context.contentResolver
         val existing = runCatching { publicDownloadUri(filename) }.getOrNull()
@@ -474,6 +545,7 @@ class FileExportHelper @Inject constructor(
             ?: throw IOException("Couldn't write $filename")
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun readMirrorViaMediaStore(filename: String): String? {
         val uri = publicDownloadUri(filename) ?: return null
         return context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
@@ -503,6 +575,7 @@ class FileExportHelper @Inject constructor(
 
     /** API 29+: MediaStore Downloads; no permission is needed for files
      * created by the current app installation. */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun saveViaMediaStore(filename: String, content: String) {
         val resolver = context.contentResolver
         val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_PLAYLIST_SUBDIR"

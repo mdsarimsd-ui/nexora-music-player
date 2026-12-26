@@ -1,10 +1,21 @@
 # Nexora Changelog
 
-## 1.0.0 — First release
-- Rebranded Nexora as Nexora (new name, logo and icon; the app experience is unchanged)
-- Musicolet-style equalizer additions: Bass Boost and 3D Surround sliders with the classic preset family (Normal, Dance, Folk, Heavy Metal, Hip Hop and more)
+> Forked from LastWave (`1.0.0`): rebranded LastWave to Nexora with Musicolet-style Bass Boost and 3D Surround controls.
 
-# Changelog
+## [5.7.38] - 2026-12-26
+
+### Audio, Hearing & DSP Overhaul
+- **Headphone Crossfeed (BS2B):** Added Bauer stereophonic-to-binaural crossfeed (`700 Hz / 4.5 dB`) in C++20 native `DspProcessor` with a clickless 50 ms ramp and automatic bypass during Bit-Perfect, 8D/16D spatial, and multichannel Atmos playback.
+- **Equalizer & Preamp:** Widened Equalizer preamp range to `-12..+6 dB`, added live `EqualizerCurveGraph` visualization and direct AutoEQ shortcut in `EqualizerSheet`, and exposed Clarity Output Profiles + Clarity Spatial Bypass controls.
+- **DSP Hardening & Sanity:** Added `DspUnitTests` Suite #13 (verified under ASan+UBSan, TSan, and Clang `-Werror`), tightened lookahead limiter protection, and added block-end denormal settling.
+
+### Platform, Dependencies & Quality
+- **16 KB FFmpeg Unlock:** Upgraded Media3 to `1.9.0` and Jellyfin `media3-ffmpeg-decoder` to `1.9.0+1` (verified `0x4000` ELF alignment across all 4 ABIs; enabled `FfmpegCompat.isUsable`), plus Gradle `9.9.3`, Compose BOM `2026.11.01`, Backdrop `2.0.2`, Serialization `1.13.0`, Ktor `3.6.2`, and Robolectric `4.18.1`.
+- **UI & Accessibility:** Fixed `FullPlayer` glass contrast inversion, expanded `AudioControlsSheet` close touch target (`48.dp`), removed dead dialogs/routes, and added missing `contentDescription` labels.
+- **Reliability & CI:** Fixed 5 stream/matching/scheme/sync bugs, exported Room `AppDatabase` v15 schema with v4–v15 migration tests, backfilled all 413 missing strings across 15 locales (`0` missing keys / `0` placeholder errors), enforced `abortOnError` Lint after API-level SDK guard fixes, and hardened GitHub Actions workflows.
+
+### Earlier 5.7.x Highlights (`5.7.15`–`5.7.38`)
+- Added interactive Dynamic-Pill Notch Player styles, 8D/16D movement paths (Orbit, Figure 8) + intensity/speed controls, `ForYouRepository` on-device taste engine, customizable bottom navigation tabs, and deferred optional AdMob `AdGate` (off by default).
 
 ## [5.2.1] - 2026-11-13
 

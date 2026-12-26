@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">الأمزجة والأنواع</string>
+    <string name="moods_open_all">تصفح جميع الأمزجة والأنواع</string>
+    <string name="moods_load_failed">تعذّر تحميل هذه الصفحة. حاول مرة أخرى.</string>
+    <string name="moods_empty">لا يوجد شيء هنا الآن. حاول مرة أخرى لاحقاً.</string>
+    <string name="moods_retry">إعادة المحاولة</string>
+    <string name="moods_loading">جارٍ تحميل الأمزجة والأنواع</string>
+</resources>

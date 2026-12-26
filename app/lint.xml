@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- Media3 UnstableApi lint check flags @file:OptIn usages across ExoPlayer integrations -->
+    <issue id="UnsafeOptInUsageError" severity="ignore" />
+
+    <!-- AppWidget RemoteViews layouts require android:tint rather than app:tint -->
+    <issue id="UseAppTint">
+        <ignore path="src/main/res/layout/widget_*.xml" />
+    </issue>
+
+    <!-- Material color dynamic scheme internals and ComponentActivity key dispatch bridge -->
+    <issue id="RestrictedApi" severity="ignore" />
+
+    <!-- Existing StateFlow.value initialValue reads for collectAsStateWithLifecycle and Compose string lookups -->
+    <issue id="StateFlowValueCalledInComposition" severity="ignore" />
+    <issue id="LocalContextGetResourceValueCall" severity="ignore" />
+    <issue id="NonObservableLocale" severity="ignore" />
+</lint>

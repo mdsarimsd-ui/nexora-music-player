@@ -460,7 +460,7 @@ internal fun FullPlayer(
         }
     }
     var canvasAspect by remember(activeCanvas?.url) { mutableFloatStateOf(0f) }
-    // How much of the hero the canvas currently covers â€” its own fade-in alpha
+    // How much of the hero the canvas currently covers — its own fade-in alpha
     // times the presentation alpha. The static hero fades out in step with it,
     // so the cover never shows through the video (its bottom fade, its 320 ms
     // reveal, the repaint window on a track change) and the two never fight for
@@ -643,12 +643,6 @@ internal fun FullPlayer(
         label = "playerAmbientDeep",
     )
 
-    val isThemeLight = remember(ambientColor, ambientCompanion, ambientDeep) {
-        val lumPrimary = ambientColor.luminance()
-        val lumDeep = ambientDeep.luminance()
-        val lumComp = ambientCompanion.luminance()
-        lumPrimary > 0.65f || (lumPrimary > 0.5f && lumDeep > 0.5f) || (lumPrimary > 0.55f && lumComp > 0.55f)
-    }
 
     fun Modifier.playerVerticalSwipe(enabled: Boolean): Modifier = if (!enabled) this else pointerInput(track.videoId, track.title, currentTab) {
         awaitEachGesture {
@@ -694,7 +688,7 @@ internal fun FullPlayer(
     }
 
     // Unconditional remember keeps composition stable; usage gated by glass flag.
-    // Single backdrop, sibling source below â€” never nest glass inside its own capture.
+    // Single backdrop, sibling source below — never nest glass inside its own capture.
     val playerBackdrop = rememberLayerBackdrop()
     val fullGlass = LocalLiquidGlass.current && isLiquidGlassBackdropSupported()
 
@@ -1122,7 +1116,7 @@ internal fun FullPlayer(
                         spatialPanelOpen = false
                     }
                 }
-                // â”€â”€ Header: slimmer, calmer, premium â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+                // ── Header: slimmer, calmer, premium ─────────────────────
                 val showHeader = !lyricsFullscreen && (currentTab != FullPlayerTab.LYRICS || lyricsControlsVisible || showLyricsOffsetDialog || showTrackMenu)
                 AnimatedVisibility(
                     visible = showHeader,
@@ -1149,7 +1143,7 @@ internal fun FullPlayer(
                                 .playerVerticalSwipe(enabled = currentTab == FullPlayerTab.QUEUE),
                         ) {
                             // FullPlayer sits on a dark blurred-artwork scrim in both light and
-                            // dark mode, so foreground must use the white overlay palette â€”
+                            // dark mode, so foreground must use the white overlay palette —
                             // never MaterialTheme onSurface (near-black in light mode).
                             LiquidGlassSurface(
                                 onClick = hapticClick {
@@ -1160,8 +1154,8 @@ internal fun FullPlayer(
                                     }
                                 },
                                 shape = CircleShape,
-                                color = liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
-                                contentColor = if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f),
+                                color = liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
+                                contentColor = Color.White.copy(alpha = 0.94f),
                                 glassModifier = Modifier.liquidGlassChrome(
                                     CircleShape,
                                     LocalLiquidGlass.current,
@@ -1205,7 +1199,7 @@ internal fun FullPlayer(
                                         FullPlayerTab.QUEUE -> "PLAYING QUEUE"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.95f),
+                                    color = Color.White.copy(alpha = 0.95f),
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.9.sp,
                                 )
@@ -1216,7 +1210,7 @@ internal fun FullPlayer(
                                         state.sourceLabel.takeIf { it.isNotBlank() } ?: "Nexora"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (isThemeLight) Color(0xFF444448) else Color.White.copy(alpha = 0.70f),
+                                    color = Color.White.copy(alpha = 0.70f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1242,8 +1236,8 @@ internal fun FullPlayer(
                                         },
                                         shape = CircleShape,
                                         color = if (spatialMode != SpatializationMode.OFF) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                        else liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
-                                        contentColor = if (spatialMode != SpatializationMode.OFF) MaterialTheme.colorScheme.primary else (if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f)),
+                                        else liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
+                                        contentColor = if (spatialMode != SpatializationMode.OFF) MaterialTheme.colorScheme.primary else (Color.White.copy(alpha = 0.94f)),
                                         glassModifier = Modifier.liquidGlassChrome(
                                             CircleShape,
                                             LocalLiquidGlass.current,
@@ -1263,8 +1257,8 @@ internal fun FullPlayer(
                                         onClick = hapticClick { showEqSheet = true },
                                         shape = CircleShape,
                                         color = if (eq.enabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                        else liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
-                                        contentColor = if (eq.enabled) MaterialTheme.colorScheme.primary else (if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f)),
+                                        else liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
+                                        contentColor = if (eq.enabled) MaterialTheme.colorScheme.primary else (Color.White.copy(alpha = 0.94f)),
                                         glassModifier = Modifier.liquidGlassChrome(
                                             CircleShape,
                                             LocalLiquidGlass.current,
@@ -1284,8 +1278,8 @@ internal fun FullPlayer(
                                         onClick = hapticClick { showLyricsOffsetDialog = true },
                                         shape = CircleShape,
                                         color = if (lyricsOffsetMs != 0L) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                        else liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
-                                        contentColor = if (lyricsOffsetMs != 0L) MaterialTheme.colorScheme.primary else (if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f)),
+                                        else liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
+                                        contentColor = if (lyricsOffsetMs != 0L) MaterialTheme.colorScheme.primary else (Color.White.copy(alpha = 0.94f)),
                                         glassModifier = Modifier.liquidGlassChrome(
                                             CircleShape,
                                             LocalLiquidGlass.current,
@@ -1307,9 +1301,9 @@ internal fun FullPlayer(
                                         },
                                         shape = CircleShape,
                                         color = if (isQueueLockedState) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                        else liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
+                                        else liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
                                         contentColor = if (isQueueLockedState) MaterialTheme.colorScheme.primary
-                                        else (if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f)),
+                                        else (Color.White.copy(alpha = 0.94f)),
                                         glassModifier = Modifier.liquidGlassChrome(
                                             CircleShape,
                                             LocalLiquidGlass.current,
@@ -1327,8 +1321,8 @@ internal fun FullPlayer(
                                 LiquidGlassSurface(
                                     onClick = hapticClick { showTrackMenu = true },
                                     shape = CircleShape,
-                                    color = liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
-                                    contentColor = if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f),
+                                    color = liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
+                                    contentColor = Color.White.copy(alpha = 0.94f),
                                     glassModifier = Modifier.liquidGlassChrome(
                                         CircleShape,
                                         LocalLiquidGlass.current,
@@ -1352,8 +1346,8 @@ internal fun FullPlayer(
                             LiquidGlassSurface(
                                 onClick = {},
                                 shape = RoundedCornerShape(24.dp),
-                                color = liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
-                                contentColor = if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f),
+                                color = liquidGlassContainerColor(Color.White.copy(alpha = 0.14f)),
+                                contentColor = Color.White.copy(alpha = 0.94f),
                                 glassModifier = Modifier.liquidGlassChrome(
                                     RoundedCornerShape(24.dp),
                                     LocalLiquidGlass.current,
@@ -1363,7 +1357,7 @@ internal fun FullPlayer(
                                     .align(Alignment.CenterHorizontally)
                                     .padding(horizontal = 28.dp)
                                     .fillMaxWidth()
-                                    .height(168.dp),
+                                    .heightIn(min = 168.dp),
                             ) {
                                 Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1373,9 +1367,9 @@ internal fun FullPlayer(
                                                 onClick = hapticClick { playerViewModel.setSpatialPath(pathOption); spatialPanelTick++ },
                                                 shape = CircleShape,
                                                 color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                                else liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f)),
+                                                else liquidGlassContainerColor(Color.White.copy(alpha = 0.10f)),
                                                 contentColor = if (selected) MaterialTheme.colorScheme.primary
-                                                else (if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.88f)),
+                                                else (Color.White.copy(alpha = 0.88f)),
                                                 glassModifier = Modifier.liquidGlassChrome(
                                                     CircleShape,
                                                     LocalLiquidGlass.current,
@@ -1626,7 +1620,7 @@ internal fun FullPlayer(
                                     resolvedArtworkUrl = resolvedAmbientUrl,
                                 )
                             } else {
-                                // â”€â”€ Standard layout (lifted and balanced) â”€â”€â”€â”€â”€â”€
+                                // ── Standard layout (lifted and balanced) ──────
                                 Column(
                                     Modifier
                                         .fillMaxSize()
@@ -2256,7 +2250,6 @@ internal fun FullPlayer(
         )
     }
     if (showEqSheet) {
-        val loudnessState by eqViewModel.loudness.collectAsStateWithLifecycle()
         EqualizerSheet(
             eq = eq,
             onDismiss = { showEqSheet = false },
@@ -2267,9 +2260,14 @@ internal fun FullPlayer(
             onSavePreset = eqViewModel::saveEqPreset,
             onRenamePreset = eqViewModel::renameEqPreset,
             onDeletePreset = eqViewModel::deleteEqPreset,
+            onOpenAutoEq = {
+                showEqSheet = false
+                showAutoEq = true
+            },
             onSetBass = { enabled, strength -> eqViewModel.setBassBoost(enabled, strength) },
-            preampDb = loudnessState.preampDb,
-            onSetPreamp = eqViewModel::setLoudnessPreamp,
+            preampDb = eq.eqPreampDb,
+            onPreampPreview = eqViewModel::previewEqPreampDb,
+            onSetPreamp = eqViewModel::setEqPreampDb,
             onSetVirtualizer = { enabled, strength -> eqViewModel.setVirtualizer(enabled, strength) },
         )
     }

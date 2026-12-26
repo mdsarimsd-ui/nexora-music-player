@@ -19,6 +19,7 @@
  */
 
 #include "AudioEngine.h"
+#include "SoftLimiter.h"
 
 #include <soxr.h>
 
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <thread>
 
 namespace lastwave::audio {
 namespace {
@@ -133,7 +135,7 @@ bool AudioEngine::startLocked(std::int32_t preferredOutputSampleRate) {
     {
         std::lock_guard<std::mutex> producerLock(producerMutex_);
         // Never let a stale ring pointer outlive the state rebuild below.
-        activeRingBuffer_.store(nullptr, std::memory_order_release);
+        parkCallbackLocked();
         releaseProducerStateLocked();
         const auto capacitySamples = static_cast<std::size_t>(sampleRate) *
             kRingMilliseconds * kOutputChannels / 1000U;
@@ -150,6 +152,7 @@ bool AudioEngine::startLocked(std::int32_t preferredOutputSampleRate) {
     recoveryFadePosition_ = fadeInCurve_.size();
     underrunActive_ = false;
     recoveryFading_ = false;
+    pauseFading_ = false;
     prebuffering_ = true;
     prebufferWaitCallbacks_ = kPrebufferMaxCallbacks;
     prebufferFrames_ = std::min(
@@ -172,7 +175,7 @@ bool AudioEngine::startLocked(std::int32_t preferredOutputSampleRate) {
     activeRingBuffer_.store(ringBuffer_.get(), std::memory_order_release);
     stream_ = std::move(openedStream);
     if (stream_->requestStart() != oboe::Result::OK) {
-        activeRingBuffer_.store(nullptr, std::memory_order_release);
+        parkCallbackLocked();
         stream_->close();
         stream_.reset();
         outputSampleRate_.store(0, std::memory_order_release);
@@ -188,7 +191,7 @@ void AudioEngine::stop() noexcept {
     std::lock_guard<std::mutex> controlLock(controlMutex_);
     playbackEnabled_.store(false, std::memory_order_release);
     restartAllowed_.store(false, std::memory_order_release);
-    activeRingBuffer_.store(nullptr, std::memory_order_release);
+    parkCallbackLocked();
     if (stream_ != nullptr) {
         stream_->requestStop();
         stream_->close();
@@ -206,21 +209,37 @@ bool AudioEngine::isRunning() const noexcept {
         outputSampleRate_.load(std::memory_order_acquire) > 0;
 }
 
+void AudioEngine::parkCallbackLocked() noexcept {
+    // Dekker handoff with onAudioReady() (seq_cst total order): once
+    // activeRingBuffer_ is null and callbackInFlight_ drops to 0, no callback
+    // can touch ringBuffer_ or any callback-only state field.
+    activeRingBuffer_.store(nullptr, std::memory_order_seq_cst);
+    while (callbackInFlight_.load(std::memory_order_seq_cst) != 0) {
+        std::this_thread::yield();
+    }
+}
+
 void AudioEngine::flushOutput() noexcept {
     std::lock_guard<std::mutex> controlLock(controlMutex_);
-    auto* ring = activeRingBuffer_.load(std::memory_order_acquire);
-    if (ring == nullptr || stream_ == nullptr) return;
-    // Park the consumer on silence first so the callback stops touching the
-    // ring while its contents are dropped. The stream itself stays open:
-    // reopening AAudio per track/seek is what produced pops on OEM stacks.
-    activeRingBuffer_.store(nullptr, std::memory_order_release);
+    if (stream_ == nullptr || ringBuffer_ == nullptr) return;
+    // Wait for any already-entered callback to finish before clearing the ring
+    // or mutating callback-owned fade/prebuffer state. The stream stays open
+    // so OEM audio stacks never hear a teardown/reopen pop.
+    parkCallbackLocked();
+    auto* ring = ringBuffer_.get();
     {
         std::lock_guard<std::mutex> producerLock(producerMutex_);
         ring->clear();
+        if (resampler_ != nullptr) {
+            soxr_delete(asSoxr(resampler_));
+            resampler_ = nullptr;
+        }
+        resamplerInputRate_ = 0;
         resamplerFlushing_ = false;
     }
     underrunActive_ = false;
     recoveryFading_ = false;
+    pauseFading_ = false;
     underrunFadePosition_ = fadeInCurve_.size();
     recoveryFadePosition_ = 0;
     prebuffering_ = true;
@@ -433,6 +452,21 @@ void AudioEngine::setEqualizer(
     mediaDsp_.setEqualizer(enabled, gainsDb, gainCount);
 }
 
+void AudioEngine::setEqualizerPreampDb(float preampDb) noexcept {
+    oboeDsp_.setEqualizerPreampDb(preampDb);
+    mediaDsp_.setEqualizerPreampDb(preampDb);
+}
+
+void AudioEngine::setCrossfeedEnabled(bool enabled) noexcept {
+    oboeDsp_.setCrossfeedEnabled(enabled);
+    mediaDsp_.setCrossfeedEnabled(enabled);
+}
+
+void AudioEngine::setCrossfeedSpatialBypass(bool bypass) noexcept {
+    oboeDsp_.setCrossfeedSpatialBypass(bypass);
+    mediaDsp_.setCrossfeedSpatialBypass(bypass);
+}
+
 bool AudioEngine::configureMediaProcessor(
     std::int32_t inputSampleRate,
     std::int32_t outputSampleRate,
@@ -557,13 +591,22 @@ bool AudioEngine::flushMediaProcessor(
             output + outputFrameCount * channels,
             outputCapacityFrames - outputFrameCount,
             &outputDone);
-        if (error != nullptr) return false;
+        if (error != nullptr) {
+            soxr_delete(asSoxr(mediaResampler_));
+            mediaResampler_ = nullptr;
+            return false;
+        }
+        if (outputDone == 0) {
+            // NULL-input flush is terminal in libsoxr; release the dead handle.
+            soxr_delete(asSoxr(mediaResampler_));
+            mediaResampler_ = nullptr;
+            break;
+        }
         mediaDsp_.process(
             output + outputFrameCount * channels,
             static_cast<std::int32_t>(outputDone),
             mediaChannelCount_);
         outputFrameCount += outputDone;
-        if (outputDone == 0) break;
     }
     return true;
 }
@@ -618,9 +661,19 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     void* audioData,
     std::int32_t numFrames) {
     auto* output = static_cast<float*>(audioData);
-    auto* ring = activeRingBuffer_.load(std::memory_order_acquire);
     if (output == nullptr || numFrames <= 0) return oboe::DataCallbackResult::Continue;
 
+    struct InFlightGuard final {
+        std::atomic<std::int32_t>& counter;
+        explicit InFlightGuard(std::atomic<std::int32_t>& c) noexcept : counter(c) {
+            counter.fetch_add(1, std::memory_order_seq_cst);
+        }
+        ~InFlightGuard() {
+            counter.fetch_sub(1, std::memory_order_seq_cst);
+        }
+    } guard(callbackInFlight_);
+
+    auto* ring = activeRingBuffer_.load(std::memory_order_seq_cst);
     const std::size_t requestedFrames = static_cast<std::size_t>(numFrames);
     // While the ring is unpublished, stop()/flushOutput()/restart own every
     // piece of fade/prebuffer state below. The callback then renders plain
@@ -633,7 +686,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
 
     const bool playingNow = playbackEnabled_.load(std::memory_order_acquire);
     // While paused, keep draining any queued tail under the 5 ms output
-    // volume ramp instead of hard-cutting to silence â€” a mid-sample gate is
+    // volume ramp instead of hard-cutting to silence — a mid-sample gate is
     // audible as a click on every device class.
     const bool drainingPauseTail =
         !playingNow && currentOutputVolume_ > 0.0F &&
@@ -642,6 +695,8 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         std::memset(output, 0, requestedFrames * kOutputChannels * sizeof(float));
         underrunActive_ = false;
         recoveryFading_ = false;
+        pauseFading_ = false;
+        currentOutputVolume_ = 0.0F;
         prebuffering_ = true;
         prebufferWaitCallbacks_ = kPrebufferMaxCallbacks;
         lastOutput_.fill(0.0F);
@@ -656,7 +711,7 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
     }
     if (prebuffering_) {
         prebuffering_ = false;
-        recoveryFading_ = true;
+        recoveryFading_ = !oboeDsp_.isBitPerfectEnabled();
         recoveryFadePosition_ = 0;
     }
     const std::size_t readSamples = ring->read(output, requestedFrames * kOutputChannels);
@@ -667,16 +722,17 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         if (!inputAlreadyProcessed_.load(std::memory_order_acquire)) {
             oboeDsp_.process(output, static_cast<std::int32_t>(validFrames));
         }
-        if (wasUnderrun) {
+        const bool outputBitPerfect = oboeDsp_.isBitPerfectEnabled();
+        if (outputBitPerfect) {
+            recoveryFading_ = false;
+        } else if (wasUnderrun) {
             recoveryFading_ = true;
             recoveryFadePosition_ = 0;
         }
 
-        // Bit-perfect must not scale valid PCM: recovery fades and the
-        // output-volume ramp are bypassed so the gain stays exactly 1.0.
-        // Starvation fill below only covers missing frames (no valid
-        // samples exist to preserve there).
-        const bool outputBitPerfect = oboeDsp_.isBitPerfectEnabled();
+        // Bit-perfect keeps exact gain 1.0 during normal playback; pausing
+        // applies a clean 5 ms ramp-out and resuming (from pause or mid-fade)
+        // ramps back to 1.0 so pause/resume never clicks.
         for (std::size_t frame = 0; frame < validFrames; ++frame) {
             float recoveryGain = 1.0F;
             if (!outputBitPerfect && recoveryFading_) {
@@ -687,34 +743,52 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
                 }
             }
             const std::size_t offset = frame * kOutputChannels;
-            // Pausing fades toward zero through the same ramp; resuming fades
-            // back up â€” both click-free.
-            const float volumeTarget = playingNow
-                ? targetOutputVolume_.load(std::memory_order_relaxed)
-                : 0.0F;
-            const float volumeDelta = volumeTarget - currentOutputVolume_;
-            currentOutputVolume_ += std::clamp(
-                volumeDelta,
-                -outputVolumeRampStep_,
-                outputVolumeRampStep_);
-            const float gain = outputBitPerfect
-                ? 1.0F
-                : recoveryGain * currentOutputVolume_;
-            output[offset] *= gain;
-            output[offset + 1U] *= gain;
+            float gain = 1.0F;
+            if (outputBitPerfect && playingNow && !pauseFading_ && currentOutputVolume_ >= 1.0F) {
+                currentOutputVolume_ = 1.0F;
+            } else if (outputBitPerfect) {
+                const float volumeTarget = playingNow ? 1.0F : 0.0F;
+                if (!playingNow) pauseFading_ = true;
+                const float volumeDelta = volumeTarget - currentOutputVolume_;
+                currentOutputVolume_ += std::clamp(
+                    volumeDelta,
+                    -outputVolumeRampStep_,
+                    outputVolumeRampStep_);
+                if (playingNow && currentOutputVolume_ >= 1.0F) {
+                    currentOutputVolume_ = 1.0F;
+                    pauseFading_ = false;
+                } else if (!playingNow && currentOutputVolume_ <= 0.0F) {
+                    currentOutputVolume_ = 0.0F;
+                    pauseFading_ = false;
+                }
+                gain = currentOutputVolume_;
+            } else {
+                const float volumeTarget = playingNow
+                    ? targetOutputVolume_.load(std::memory_order_relaxed)
+                    : 0.0F;
+                const float volumeDelta = volumeTarget - currentOutputVolume_;
+                currentOutputVolume_ += std::clamp(
+                    volumeDelta,
+                    -outputVolumeRampStep_,
+                    outputVolumeRampStep_);
+                gain = recoveryGain * currentOutputVolume_;
+            }
+            if (!outputBitPerfect || gain != 1.0F) {
+                output[offset] *= gain;
+                output[offset + 1U] *= gain;
+            }
 
             if (!outputBitPerfect) {
-                float s0 = output[offset];
-                if (std::abs(s0) > 0.85F) s0 = std::tanh(s0);
-                output[offset] = std::clamp(s0, -0.98F, 0.98F);
-
-                float s1 = output[offset + 1U];
-                if (std::abs(s1) > 0.85F) s1 = std::tanh(s1);
-                output[offset + 1U] = std::clamp(s1, -0.98F, 0.98F);
+                output[offset] = applySoftLimit(
+                    output[offset], kSafetySoftKneeThreshold, kSafetyCeiling);
+                output[offset + 1U] = applySoftLimit(
+                    output[offset + 1U], kSafetySoftKneeThreshold, kSafetyCeiling);
             }
         }
-        lastOutput_[0] = output[(validFrames - 1U) * kOutputChannels];
-        lastOutput_[1] = output[(validFrames - 1U) * kOutputChannels + 1U];
+        const float tailL = output[(validFrames - 1U) * kOutputChannels];
+        const float tailR = output[(validFrames - 1U) * kOutputChannels + 1U];
+        lastOutput_[0] = std::isfinite(tailL) ? tailL : 0.0F;
+        lastOutput_[1] = std::isfinite(tailR) ? tailR : 0.0F;
         renderedFrames_.fetch_add(validFrames, std::memory_order_release);
     }
 
@@ -764,7 +838,8 @@ oboe::DataCallbackResult AudioEngine::onAudioReady(
         // can never accumulate into a permanent session downgrade, and steps
         // the adaptive prebuffer back toward its baseline.
         cleanFrames_ += requestedFrames;
-        while (cleanFrames_ >= underrunDecayIntervalFrames_) {
+        while (underrunDecayIntervalFrames_ > 0U &&
+               cleanFrames_ >= underrunDecayIntervalFrames_) {
             cleanFrames_ -= underrunDecayIntervalFrames_;
             if (prebufferFrames_ > prebufferBaseFrames_) {
                 prebufferFrames_ = std::max(

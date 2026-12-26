@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -204,6 +206,7 @@ class RecommendationEngine(
                         val d = rawCall(mapOf("method" to "track.getsimilar", "track" to s.track.name, "artist" to s.track.artist, "limit" to "30"))
                         s to jsonTracks(d, "similartracks", "track")
                     } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
                         Log.d(RTAG, "srcSimilarTracks miss for ${s.track.name}", e)
                         s to emptyList()
                     }
@@ -230,6 +233,7 @@ class RecommendationEngine(
                     val d = rawCall(mapOf("method" to "artist.getsimilar", "artist" to artistName, "limit" to "20"))
                     jsonNames(d, "similarartists", "artist").shuffled()
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(RTAG, "srcSimilarArtists miss for $artistName", e)
                     emptyList()
                 }
@@ -257,6 +261,7 @@ class RecommendationEngine(
 
                     artistName to jsonTracks(d, "toptracks", "track")
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(RTAG, "srcArtistTopTracks miss for $artistName", e)
                     artistName to emptyList()
                 }
@@ -281,6 +286,7 @@ class RecommendationEngine(
                     val d = rawCall(mapOf("method" to "tag.gettoptracks", "tag" to tag, "limit" to limit.toString(), "page" to page.toString()))
                     tag to jsonTracks(d, "tracks", "track")
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(RTAG, "srcGenreMatches miss for $tag", e)
                     tag to emptyList()
                 }
@@ -306,6 +312,7 @@ class RecommendationEngine(
                     val d = rawCall(mapOf("method" to "tag.gettoptracks", "tag" to tag, "limit" to limit.toString(), "page" to page.toString()))
                     tag to jsonTracks(d, "tracks", "track")
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(RTAG, "srcTagMatches miss for $tag", e)
                     tag to emptyList()
                 }
@@ -327,6 +334,7 @@ class RecommendationEngine(
                     val d = rawCall(mapOf("method" to "artist.getsimilar", "artist" to artistName, "limit" to "15"))
                     jsonNames(d, "similarartists", "artist").shuffled()
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(RTAG, "srcRelatedArtists miss for $artistName", e)
                     emptyList()
                 }
@@ -359,6 +367,7 @@ class RecommendationEngine(
                     val d = rawCall(mapOf("method" to "artist.gettoptracks", "artist" to artistName, "limit" to "15", "page" to page.toString()))
                     artistName to jsonTracks(d, "toptracks", "track")
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(RTAG, "srcDiscoveryPool miss for $artistName", e)
                     artistName to emptyList()
                 }
@@ -398,6 +407,7 @@ class RecommendationEngine(
                 )
                 ctx.addAll(jsonTracks(data, "tracks", "track"), 1, "tag:$tag", isPrimaryGenre = true)
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(RTAG, "fresh tag refill miss for $tag", e)
             }
             return
@@ -421,6 +431,7 @@ class RecommendationEngine(
                 )
                 ctx.addAll(tracks = jsonTracks(data, "toptracks", "track"), weight = 2, tag = "artist:${candidateArtist.trim().lowercase()}")
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(RTAG, "fresh artist refill miss for $artist", e)
             }
         }

@@ -1,8 +1,10 @@
 Nexora is a free, open-source music player built around audio quality and a liquid-glass design.
 
 AUDIO
-- Musicolet-style equalizer tuned to avoid harshness and listening fatigue
-- 8D and 16D audio modes with a fold-away control strip
+- C++20 DSP engine with 10-band EQ (-12 to +6 dB preamp), live EQ curve, AutoEQ headphone profiles, and Clarity output tuning
+- Bauer BS2B headphone crossfeed (700 Hz / 4.5 dB) with automatic Bit-Perfect, 8D/16D, and Dolby Atmos bypass
+- 8D and 16D spatial audio modes with Orbit and Figure-8 paths, Bass Boost, and 3D Surround
+- Bit-Perfect USB DAC output and 16 KB-aligned FFmpeg lossless decoding
 - Real-time song trend analysis and an Ask AI assistant (bring your own key)
 
 PLAYBACK
@@ -14,4 +16,4 @@ DESIGN
 - Liquid-glass UI with a bottom pill player and a dynamic notch-area player
 - Dark-first theming
 
-No ads, no tracking. Nexora is a GPL-3.0 fork of LastWave, actively maintained.
+Ads stay off by default (optional capped opt-in toggle in Settings, max 3/day) with zero analytics tracking. Nexora is a GPL-3.0 fork of LastWave, actively maintained.

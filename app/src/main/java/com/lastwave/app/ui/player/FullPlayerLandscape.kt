@@ -280,6 +280,8 @@ import com.lastwave.app.data.playlist.SavedPlaylist
 import com.lastwave.app.data.playlist.LIKED_SONGS_MODE
 import com.lastwave.app.playback.MusicPlayer
 import com.lastwave.app.playback.MusicPlayerState
+import com.lastwave.app.playback.SpatialPath
+import com.lastwave.app.playback.SpatializationMode
 import com.lastwave.app.playback.PlaybackChromeState
 import com.lastwave.app.playback.formatSampleRateKHz
 import com.lastwave.app.playback.withoutProgress
@@ -375,8 +377,27 @@ internal fun FullPlayerLandscape(
     onEnterFullscreen: () -> Unit = {},
     onToggleVideo: (() -> Unit)? = null,
     resolvedArtworkUrl: String? = null,
+    spatialMode: SpatializationMode = SpatializationMode.OFF,
+    spatialPath: SpatialPath = SpatialPath.CLASSIC,
+    spatialSpeed: Float = 1f,
+    spatialIntensity: Float = 1f,
+    spatialRoomSpace: Float = 0.65f,
+    bitPerfectBypassActive: Boolean = false,
+    onSelectSpatialMode: (SpatializationMode) -> Unit = {},
+    onSelectSpatialPath: (SpatialPath) -> Unit = {},
+    onSpatialSpeedChange: (Float, Boolean) -> Unit = { _, _ -> },
+    onSpatialIntensityChange: (Float, Boolean) -> Unit = { _, _ -> },
+    onSpatialRoomSpaceChange: (Float, Boolean) -> Unit = { _, _ -> },
 ) {
     val windowActive = rememberPlayerWindowActive()
+    var spatialPanelOpen by remember { mutableStateOf(false) }
+    var spatialPanelTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(spatialPanelOpen, spatialMode, spatialPanelTick) {
+        if (spatialPanelOpen && spatialMode != SpatializationMode.OFF) {
+            delay(9000)
+            spatialPanelOpen = false
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxSize(),
@@ -398,15 +419,19 @@ internal fun FullPlayerLandscape(
             modifier = Modifier.weight(1f),
         )
 
-        // Right Column: Controls & Metadata
-        Column(
+        // Right Pane: Controls & Metadata (wrapped in Box for non-crowding floating 8D/16D panel)
+        Box(
             modifier = Modifier
                 .weight(1.15f)
-                .fillMaxHeight()
-                .padding(start = 12.dp, end = 32.dp, top = 12.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .fillMaxHeight(),
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 12.dp, end = 32.dp, top = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -478,6 +503,26 @@ internal fun FullPlayerLandscape(
                         liked = isLiked,
                         onClick = hapticClick(if (isLiked) HapticFeedbackType.ToggleOff else HapticFeedbackType.Confirm, onToggleLiked),
                         size = 50.dp,
+                    )
+                    SpatialHeaderPill(
+                        mode = spatialMode,
+                        panelOpen = spatialPanelOpen,
+                        isThemeLight = false,
+                        size = 50.dp,
+                        onSelectMode = { next ->
+                            onSelectSpatialMode(next)
+                            if (next == SpatializationMode.OFF) {
+                                spatialPanelOpen = false
+                            }
+                        },
+                        onOpenPanel = {
+                            spatialPanelOpen = true
+                            spatialPanelTick++
+                        },
+                        onTogglePanel = {
+                            spatialPanelOpen = !spatialPanelOpen
+                            if (spatialPanelOpen) spatialPanelTick++
+                        },
                     )
                     val lyricsInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                     val isLyricsPressed by lyricsInteraction.collectIsPressedAsState()
@@ -558,6 +603,64 @@ internal fun FullPlayerLandscape(
                 onToggleVideo = onToggleVideo,
                 modifier = Modifier.padding(top = 4.dp),
             )
+            }
+
+            if (spatialPanelOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                        ) { spatialPanelOpen = false },
+                )
+            }
+
+            androidx.compose.animation.AnimatedVisibility(
+                visible = spatialPanelOpen,
+                enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(start = 12.dp, end = 32.dp, top = 66.dp, bottom = 12.dp),
+            ) {
+                Box(Modifier.verticalScroll(rememberScrollState())) {
+                    SpatialControlPanel(
+                        mode = spatialMode,
+                        path = spatialPath,
+                        speed = spatialSpeed,
+                        intensity = spatialIntensity,
+                        roomSpace = spatialRoomSpace,
+                        isThemeLight = false,
+                        bitPerfectBypassActive = bitPerfectBypassActive,
+                        onInteraction = { spatialPanelTick++ },
+                        onSelectMode = { next ->
+                            onSelectSpatialMode(next)
+                            if (next == SpatializationMode.OFF) {
+                                spatialPanelOpen = false
+                            } else {
+                                spatialPanelTick++
+                            }
+                        },
+                        onSelectPath = { pathOption ->
+                            onSelectSpatialPath(pathOption)
+                            spatialPanelTick++
+                        },
+                        onSpeedChange = { value, persist ->
+                            spatialPanelTick++
+                            onSpatialSpeedChange(value, persist)
+                        },
+                        onIntensityChange = { value, persist ->
+                            spatialPanelTick++
+                            onSpatialIntensityChange(value, persist)
+                        },
+                        onRoomSpaceChange = { value, persist ->
+                            spatialPanelTick++
+                            onSpatialRoomSpaceChange(value, persist)
+                        },
+                    )
+                }
+            }
         }
     }
 }

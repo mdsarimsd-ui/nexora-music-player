@@ -412,12 +412,15 @@ class PlayerViewModel @Inject constructor(
                 val path = spatializerPreferences.pathFor(globalSpatialKey).first()
                 val speed = spatializerPreferences.speedFor(globalSpatialKey).first()
                 val intensity = spatializerPreferences.intensityFor(globalSpatialKey).first()
+                val space = spatializerPreferences.roomSpaceFor(globalSpatialKey).first()
                 _spatialPath.value = path
                 _spatialSpeed.value = speed
                 _spatialIntensity.value = intensity
+                _spatialRoomSpace.value = space
                 player.setSpatialPath(path)
                 player.setSpatialSpeed(speed)
                 player.setSpatialIntensity(intensity)
+                player.setSpatialRoomSpace(space)
             }
         }
     }
@@ -429,14 +432,15 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch { spatializerPreferences.setMode(globalSpatialKey, mode) }
     }
 
-    // Movement path + speed for the global 8D / 16D effect: which way the
-    // source travels (Classic / Orbit / Figure 8) and how fast it circles.
+    // Movement path + speed + depth + room space for the global 8D / 16D effect.
     private val _spatialPath = MutableStateFlow(com.lastwave.app.playback.SpatialPath.CLASSIC)
     val spatialPath = _spatialPath.asStateFlow()
     private val _spatialSpeed = MutableStateFlow(1f)
     val spatialSpeed = _spatialSpeed.asStateFlow()
     private val _spatialIntensity = MutableStateFlow(1f)
     val spatialIntensity = _spatialIntensity.asStateFlow()
+    private val _spatialRoomSpace = MutableStateFlow(0.65f)
+    val spatialRoomSpace = _spatialRoomSpace.asStateFlow()
 
     /** Picks the movement path the 8D / 16D source travels; saved globally. */
     fun setSpatialPath(path: com.lastwave.app.playback.SpatialPath) {
@@ -445,12 +449,16 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch { spatializerPreferences.setPath(globalSpatialKey, path) }
     }
 
-    /** Sets how fast the 8D / 16D source circles (0.5x .. 2x); saved globally. */
+    /** Sets how fast the 8D / 16D source circles (0.4x .. 2.2x); saved globally. */
     fun setSpatialSpeed(speed: Float) {
-        val clamped = speed.coerceIn(0.5f, 2f)
+        val clamped = speed.coerceIn(0.4f, 2.2f)
         _spatialSpeed.value = clamped
         player.setSpatialSpeed(clamped)
         viewModelScope.launch { spatializerPreferences.setSpeed(globalSpatialKey, clamped) }
+    }
+
+    fun previewSpatialSpeed(speed: Float) {
+        player.setSpatialSpeed(speed.coerceIn(0.4f, 2.2f))
     }
 
     /** Sets how strong the 8D / 16D movement sounds (0 subtle .. 1 full); saved globally. */
@@ -459,6 +467,22 @@ class PlayerViewModel @Inject constructor(
         _spatialIntensity.value = clamped
         player.setSpatialIntensity(clamped)
         viewModelScope.launch { spatializerPreferences.setIntensity(globalSpatialKey, clamped) }
+    }
+
+    fun previewSpatialIntensity(intensity: Float) {
+        player.setSpatialIntensity(intensity.coerceIn(0f, 1f))
+    }
+
+    /** Sets room/hall reverb space (0 dry .. 1 lush hall) for 8D / 16D; saved globally. */
+    fun setSpatialRoomSpace(space: Float) {
+        val clamped = space.coerceIn(0f, 1f)
+        _spatialRoomSpace.value = clamped
+        player.setSpatialRoomSpace(clamped)
+        viewModelScope.launch { spatializerPreferences.setRoomSpace(globalSpatialKey, clamped) }
+    }
+
+    fun previewSpatialRoomSpace(space: Float) {
+        player.setSpatialRoomSpace(space.coerceIn(0f, 1f))
     }
 
     // Account controls project the same state as the heart. A second status read

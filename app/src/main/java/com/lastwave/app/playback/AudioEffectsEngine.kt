@@ -81,7 +81,6 @@ class AudioEffectsEngine @Inject constructor(
         applicationScope.launch(Dispatchers.Default) {
             equalizerPreferences.settings.collect { settings ->
                 equalizerSettings = settings
-                publishMusicoletEq(settings)
                 requestApply()
             }
         }
@@ -102,57 +101,14 @@ class AudioEffectsEngine @Inject constructor(
     }
 
     /**
-     * Publishes the Musicolet-style sheet (15 band gains + bass shelf) to the
-     * process-wide native parametric EQ, which the Float32 DSP chain and every
-     * direct route pick up. The old AutoEQ publisher keeps working: whichever
-     * feature the user last touched owns the chain. Only stands the chain down
-     * once the Musicolet EQ itself has been on in this session, so AutoEQ
-     * survives a settings re-read.
+     * Pushes slider changes immediately during dragging on the platform fallback
+     * tone stage without touching AutoEQ in [ParametricEqNative].
      */
-    @Volatile private var musicoletEqEverOn = false
-
-    private fun publishMusicoletEq(settings: EqualizerSettings) {
-        val eqNative = com.lastwave.app.playback.eq.ParametricEqNative
-        if (!eqNative.isAvailable) return
-        val chainOn = settings.enabled || settings.bassEnabled
-        if (chainOn) musicoletEqEverOn = true
-        if (!settings.enabled && !musicoletEqEverOn) return
-        val filters = buildList {
-            EQ_BAND_FREQS_HZ.forEachIndexed { index, hz ->
-                val gain = settings.gainsDb.getOrElse(index) { 0f }
-                add(
-                    com.lastwave.app.playback.eq.ParametricEqNative.NativeFilter(
-                        type = 0, // peaking
-                        frequencyHz = hz.toFloat(),
-                        gainDb = gain,
-                        q = 2.15f,
-                        enabled = gain != 0f,
-                    )
-                )
-            }
+    fun previewFallbackEq(enabled: Boolean, gainsDb: FloatArray) {
+        equalizerSettings = equalizerSettings.copy(enabled = enabled, gainsDb = gainsDb.toList())
+        if (fallbackRequired) {
+            requestApply()
         }
-        if (!settings.enabled && !settings.bassEnabled) {
-            eqNative.publish(false, 0f, emptyList())
-            return
-        }
-        val maxBoost = filters.maxOf { it.gainDb }
-        // Native soft-knee limiter owns clipping headroom now, so the
-        // static preamp cut only trims the loudest boost quarter.
-        val preamp = -(maxBoost * 0.25f).coerceIn(0f, 6f)
-        eqNative.publish(chainOn, preamp, filters)
-    }
-
-    /**
-     * Applies an in-flight equalizer edit to the audible Musicolet chain
-     * immediately, without waiting for the DataStore write to round-trip.
-     * Band drags and preset taps land on the next audio block instead of
-     * after persistence. Never changes saved state.
-     */
-    fun previewMusicoletEq(enabled: Boolean, gainsDb: FloatArray) {
-        val current = equalizerSettings
-        publishMusicoletEq(
-            current.copy(enabled = enabled, gainsDb = gainsDb.toList()),
-        )
     }
 
     /** Follows ExoPlayer whenever Android creates or replaces its audio session. */
@@ -250,10 +206,13 @@ class AudioEffectsEngine @Inject constructor(
             releaseToneInternal()
         }
 
-        // Musicolet-style bass boost and 3D surround ride on top of whichever
-        // output path is live (native DSP or the fallback tone stage), but
-        // never on bit-perfect, USB-exclusive or system-effects routes.
-        applyBassVirtualizerInternal()
+        // Platform BassBoost / Virtualizer fallback runs only when native Float32 DSP
+        // (BassBoostStage + VirtualizerStage) is inactive, never alongside it.
+        if (fallbackRequired) {
+            applyBassVirtualizerInternal()
+        } else {
+            releaseBassVirtualizerInternal()
+        }
     }
 
     private fun applyBassVirtualizerInternal() {

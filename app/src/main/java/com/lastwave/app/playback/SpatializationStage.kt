@@ -3,354 +3,597 @@ package com.lastwave.app.playback
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
+import kotlin.math.tanh
 
-/** Per-song spatialization modes behind the now-playing screen's toggle. */
+/** Spatializer modes selectable from the Now Playing pill & controls panel. */
 enum class SpatializationMode(val label: String) {
     OFF("Off"),
     D8("8D"),
     D16("16D"),
 }
 
-/** The path the 8D / 16D source travels around the head. */
+/** Motion paths selectable inside the 8D / 16D controls panel. */
 enum class SpatialPath(val label: String) {
-    /** Original behavior: full circle for 8D, ear-to-ear swing for 16D. */
     CLASSIC("Classic"),
-    /** A full orbit around the head, for both 8D and 16D. */
     ORBIT("Orbit"),
-    /** Lissajous figure-8: ear-to-ear sweep plus front-to-back depth. */
     FIGURE8("Figure 8"),
 }
 
 /**
- * YouTube-style rotating-pan spatializer for the 8D / 16D toggle.
+ * Psychoacoustic binaural 8D / 16D spatializer running in the Float32 DSP chain.
  *
- * A panned core (mono sum) rotates around the head in a full circle (8D) or
- * swings ear to ear (16D) over a Schroeder reverb tail, while the original
- * stereo bed stays in underneath so the mix keeps its width. An ear floor
- * keeps each ear from ever dropping fully silent, and the reverb send is
- * lighter than before so vocals stay clear.
- *
- * Runs on the native DSP output path right after the virtualizer. Only
- * stereo Float32 buffers are touched; anything else passes through
- * untouched, and bit-perfect output skips this stage entirely.
+ * Replaces flat amplitude panning with externalized headphone cues:
+ * - Mono-bass anchor (< 115 Hz) keeps kick/sub-bass centered while mids/highs orbit.
+ * - Full 360-degree polar azimuth rotation across Classic, Orbit, and Figure-8 paths.
+ * - Stereo-preserving virtual speaker pair for 8D; dual counter-orbiting core/halo layers
+ *   with overhead elevation pinna shimmer for 16D.
+ * - Woodworth spherical-head ITD on the contralateral (far) ear only, fractional linear delay.
+ * - Contralateral acoustic head-shadow lowpass (16 kHz -> 1.4 kHz).
+ * - Fixed-frequency Cytomic TPT SVFs for click-free front/back pinna EQ & behind-head notch.
+ * - Pre-delayed stereo cross-ear early reflections + 4-line pairwise-coprime Householder Jot
+ *   FDN hall reverb controlled by [roomSpace], with equal-loudness calibration and zero-GC processing.
  */
 class SpatializationStage {
     @Volatile var mode: SpatializationMode = SpatializationMode.OFF
-    /** Movement path the source travels (Classic / Orbit / Figure 8). */
     @Volatile var path: SpatialPath = SpatialPath.CLASSIC
-    /** Rotation / swing speed multiplier (0.5x slow .. 2x fast). */
     @Volatile var speedScale: Float = 1f
-    /** Effect strength: 1 = full 8D / 16D swirl, lower = subtle, 0 = bypass. */
     @Volatile var intensity: Float = 1f
-    /** Last mode process() saw, so a fresh mode restarts its swing from 0. */
-    private var lastAppliedMode: SpatializationMode = SpatializationMode.OFF
+    @Volatile var roomSpace: Float = 0.65f
 
-    private var panRad = 0.0
-    private var breatheRad = 0.0
-    private var alternationPhase = 0.0
-    private var reverbRateHz = 0
+    private var configuredRate = 0
+    private var invSampleRate = 1.0 / 48000.0
+    private var rampAlpha = 0.001f
+    private var bassAlpha = 0.015f
+    private var haloSplitAlpha = 0.25f
 
-    /** Frames left in the engage ramp that fades the effect in after a mode change. */
-    private var engageRampFrames = 0
-    private var engageRampTotal = 0
-    /** Set on a mode change; resolved to a real ramp length once the sample rate is known. */
-    private var pendingEngageRamp = false
-    /** Release ramp: fade the effect out instead of cutting it when switching OFF. */
-    private var pendingReleaseRamp = false
-    private var releaseRampFrames = 0
-    private var releaseRampTotal = 0
+    // Continuous LFO phase in [0, 2*PI) + smoothly interpolated parameter targets.
+    private var phase = 0.0
+    private var modeBlend = 0f
+    private var smooth16D = 0f
+    private var smoothIntensity = 1f
+    private var smoothSpace = 0.65f
+    private var smoothSpeed = 1f
+    private var dirty = false
 
-    private var combDelay = IntArray(0)
-    private var combIdx = IntArray(0)
-    private var combBuf = emptyArray<FloatArray>()
-    private var combStore = FloatArray(0)
-    private var allpassDelay = IntArray(0)
-    private var allpassIdx = IntArray(0)
-    private var allpassBuf = emptyArray<FloatArray>()
+    // Mono-bass anchor and 16D high-frequency halo splitter state.
+    private var bassLpL = 0f
+    private var bassLpR = 0f
+    private var haloLpL = 0f
+    private var haloLpR = 0f
 
-    /** Head-shadow low-pass state for the panned core (see process()). */
-    private var shadowState = 0f
+    // Preallocated stereo virtual-source ITD delay rings + contralateral head-shadow LPFs.
+    private var itdCap = 0
+    private var itdRingA = FloatArray(0)
+    private var itdRingB = FloatArray(0)
+    private var itdPos = 0
+    private var shadow1L = 0f
+    private var shadow1R = 0f
+    private var shadow2L = 0f
+    private var shadow2R = 0f
 
-    /** Bass-preserving split: one-pole low-pass of the mono core at ~150 Hz.
-     *  The low band stays centered (no pan, no reverb) so bass keeps its
-     *  punch and direction while the mids/highs rotate around the head. */
-    private var bassSplitState = 0f
-    private var bassSplitAlpha = 0f
+    // 16D micro-allpass decorrelator on halo layer for spaciousness even on mono vocals.
+    private var haloApBuf = FloatArray(0)
+    private var haloApLen = 0
+    private var haloApPos = 0
 
-    /** Mono ring buffer feeding the per-ear interaural delays. */
-    private var itdBuf = FloatArray(0)
-    private var itdIdx = 0
-    private var itdMaxSamples = 0
+    // Fixed-frequency Cytomic TPT SVFs: precomputed g avoids per-sample tan() in audio thread.
+    private val pinnaPresL = TptBellSvf()
+    private val pinnaPresR = TptBellSvf()
+    private val pinnaNotchL = TptBellSvf()
+    private val pinnaNotchR = TptBellSvf()
+    private val elevSvfL = TptBellSvf()
+    private val elevSvfR = TptBellSvf()
 
-    private fun ensureReverb(sampleRateHz: Int) {
-        if (sampleRateHz == reverbRateHz && combBuf.isNotEmpty()) return
-        reverbRateHz = sampleRateHz
-        panRad = 0.0
-        breatheRad = 0.0
-        alternationPhase = 0.0
-        val scale = sampleRateHz / 44100.0
-        combDelay = intArrayOf(1119, 1189, 1277, 1367)
-            .map { (it * scale).toInt().coerceAtLeast(1) }
-            .toIntArray()
-        combIdx = IntArray(combDelay.size)
-        combBuf = Array(combDelay.size) { FloatArray(combDelay[it]) }
-        combStore = FloatArray(combDelay.size)
-        allpassDelay = intArrayOf(225, 556)
-            .map { (it * scale).toInt().coerceAtLeast(1) }
-            .toIntArray()
-        allpassIdx = IntArray(allpassDelay.size)
-        allpassBuf = Array(allpassDelay.size) { FloatArray(allpassDelay[it]) }
-        // Max interaural time difference of 0.6 ms: the physical limit of
-        // ear-to-ear arrival delay a real head produces.
-        itdMaxSamples = (0.0006 * sampleRateHz).toInt().coerceIn(8, 96)
-        // One-pole crossover at ~150 Hz between the centered bass and the
-        // rotating mid/high band.
-        bassSplitAlpha = (1.0 - kotlin.math.exp(-2.0 * PI * 150.0 / sampleRateHz)).toFloat()
-        itdBuf = FloatArray(itdMaxSamples + 1)
-        itdIdx = 0
-        java.util.Arrays.fill(itdBuf, 0f)
-    }
+    // Stereo pre-delay & cross-ear early reflection buffers.
+    private var preCap = 0
+    private var preBufL = FloatArray(0)
+    private var preBufR = FloatArray(0)
+    private var prePos = 0
+    private var preDelay8DSamps = 0
+    private var preDelay16DSamps = 0
+    private var erTapCross1 = 0
+    private var erTapCross2 = 0
+    private var erTapSame1 = 0
+    private var erTapSame2 = 0
 
-    /** One-sample Schroeder reverb (4 combs + 2 allpass) on the mono source. */
-    private fun reverb(input: Float): Float {
-        var sum = 0f
-        for (c in combBuf.indices) {
-            val buf = combBuf[c]
-            val idx = combIdx[c]
-            val y = buf[idx]
-            combStore[c] += 0.25f * (y - combStore[c])
-            buf[idx] = input + combStore[c] * 0.70f
-            combIdx[c] = (idx + 1) % combDelay[c]
-            sum += y
-        }
-        var out = sum * 0.25f
-        for (a in allpassBuf.indices) {
-            val buf = allpassBuf[a]
-            val idx = allpassIdx[a]
-            val bufOut = buf[idx]
-            out = -out + bufOut
-            buf[idx] = out * 0.5f
-            allpassIdx[a] = (idx + 1) % allpassDelay[a]
-        }
-        return out
-    }
+    // 4-line pairwise-coprime Householder FDN hall reverb.
+    private val fdnBufs = Array(FDN_LINES) { FloatArray(0) }
+    private val fdnLens = IntArray(FDN_LINES)
+    private val fdnPos = IntArray(FDN_LINES)
+    private val fdnDamp = FloatArray(FDN_LINES)
+    private val fdnGains8D = FloatArray(FDN_LINES)
+    private val fdnGains16D = FloatArray(FDN_LINES)
+    private var dampAlpha8D = 0.35f
+    private var dampAlpha16D = 0.45f
+
+    // Reusable pan computation scratch outputs (zero per-sample allocations).
+    private var panResL = 0f
+    private var panResR = 0f
 
     fun process(output: ByteBuffer, channelCount: Int, sampleRateHz: Int) {
-        val mode = mode
-        if (mode != lastAppliedMode) {
-            // A newly engaged (or switched) 8D / 16D starts its swing from the
-            // center immediately, instead of continuing a stale rotation.
-            lastAppliedMode = mode
-            panRad = 0.0
-        breatheRad = 0.0
-            alternationPhase = 0.0
-            shadowState = 0f
-            bassSplitState = 0f
-            itdIdx = 0
-            if (itdBuf.isNotEmpty()) java.util.Arrays.fill(itdBuf, 0f)
-            if (mode != SpatializationMode.OFF) pendingEngageRamp = true
-            else pendingReleaseRamp = true
-        }
-        if (mode == SpatializationMode.OFF) {
-            if (pendingReleaseRamp && channelCount == 2 && sampleRateHz > 0) {
-                pendingReleaseRamp = false
-                // 200 ms fade-out so toggling 8D / 16D off never clicks.
-                releaseRampTotal = (0.20 * sampleRateHz).toInt().coerceIn(1, sampleRateHz)
-                releaseRampFrames = releaseRampTotal
-            } else if (releaseRampFrames <= 0) {
-                return
-            }
-        }
         if (channelCount != 2 || sampleRateHz <= 0) return
-        ensureReverb(sampleRateHz)
-        if (pendingEngageRamp) {
-            // Poweramp-style engage: the effect fades in over 250 ms so
-            // toggling 8D / 16D or switching between them never clicks.
-            engageRampTotal = (0.25 * sampleRateHz).toInt().coerceIn(1, sampleRateHz)
-            engageRampFrames = engageRampTotal
-            pendingEngageRamp = false
+
+        val activeMode = mode
+        val targetOn = if (activeMode != SpatializationMode.OFF) 1f else 0f
+        if (targetOn == 0f && modeBlend < 1e-4f) {
+            modeBlend = 0f
+            if (dirty) resetAudioState()
+            return
         }
-        val originalOrder = output.order()
-        try {
-            output.order(ByteOrder.LITTLE_ENDIAN)
-            val pathNow = path
-            val speed = speedScale.coerceIn(0.25f, 3.0f).toDouble()
-            val iWet = intensity.coerceIn(0f, 1f)
-            // Orbit and figure-8 drive the circle parametrically for BOTH 8D
-            // and 16D; Classic keeps the original behavior (full circle for
-            // 8D, ear-to-ear swing for 16D). Figure-8 runs a touch faster so
-            // the front-to-back leg stays lively.
-            val spinHz = when {
-                pathNow == SpatialPath.FIGURE8 -> 1.0 / 6.0
-                pathNow == SpatialPath.ORBIT -> 1.0 / 8.0
-                mode == SpatializationMode.D8 -> 1.0 / 8.0
-                else -> 0.0
-            } * speed
-            val swingHz = if (pathNow == SpatialPath.CLASSIC && mode == SpatializationMode.D16) {
-                0.7 * speed
-            } else 0.0
-            val rotationPerFrame = 2.0 * PI * spinHz / sampleRateHz
-            val alternationPerFrame = 2.0 * PI * swingHz / sampleRateHz
-            var theta = panRad
-            breatheRad = (breatheRad + rotationPerFrame * 0.25) % TAU
-            // organic glide: pro 8D tools modulate rotation speed slightly so the
-            // circle breathes instead of spinning like a turntable
-            val step = rotationPerFrame * (1.0 + 0.18 * kotlin.math.sin(breatheRad))
-            var alt = alternationPhase
-            var pos = output.position()
-            val limit = output.limit()
-            while (pos + 2 * Float.SIZE_BYTES <= limit) {
-                val l = output.getFloat(pos)
-                val r = output.getFloat(pos + Float.SIZE_BYTES)
-                val mono = (l + r) * 0.5f
-                // Bass-preserving split: lows stay centered so the kick and
-                // bass line never wobble around the head (that was what made
-                // 8D / 16D feel muddy); only the mids and highs rotate.
-                bassSplitState += bassSplitAlpha * (mono - bassSplitState)
-                val monoLow = bassSplitState
-                val monoHigh = mono - monoLow
-                val wet = reverb(monoHigh)
-                val gL: Float
-                val gR: Float
-                // Position along the left-right axis (-1 far left .. +1 far
-                // right) and how far behind the head the source sits (0..1).
-                val lateral: Float
-                var behindness = 0f
-                if (rotationPerFrame > 0.0) {
-                    if (pathNow == SpatialPath.FIGURE8) {
-                        // Figure-8 (Lissajous): the source sweeps ear to ear
-                        // while its front-back depth follows a second sine, so
-                        // it crosses in front of you, dips behind the head and
-                        // returns, instead of tracing one flat circle.
-                        val lateralD = sin(theta)
-                        val depthD = 0.5 * sin(2.0 * theta)
-                        val tri = (lateralD + 1.0) * 0.5
-                        gL = cos(0.5 * PI * tri).toFloat()
-                        gR = sin(0.5 * PI * tri).toFloat()
-                        lateral = lateralD.toFloat()
-                        behindness = (-depthD).toFloat().coerceIn(0f, 1f)
-                    } else {
-                        // Full circle around the head. The original stereo bed
-                        // stays in underneath so the mix never collapses to mono.
-                        gL = cos(theta).toFloat()
-                        gR = sin(theta).toFloat()
-                        lateral = gL
-                        // Front half of the circle is the positive sine side.
-                        behindness = (-sin(theta)).toFloat().coerceIn(0f, 1f)
-                    }
-                    theta += step
-                    if (theta > TAU) theta %= TAU
-                } else {
-                    // Ear to ear: a smooth left-right swing and back, equal
-                    // power, with an ear floor so no ear ever drops fully
-                    // silent (that dropout was what made 16D feel stuck).
-                    val tri = 0.5 - 0.5 * cos(alt)
-                    gL = cos(0.5 * PI * tri).toFloat()
-                    gR = sin(0.5 * PI * tri).toFloat()
-                    lateral = (2.0 * tri - 1.0).toFloat()
-                    alt += alternationPerFrame
-                    if (alt > TAU) alt %= TAU
-                }
-                val earFloor = 0.36f
-                val panL = earFloor + (1f - earFloor) * gL.coerceAtLeast(0f)
-                val panR = earFloor + (1f - earFloor) * gR.coerceAtLeast(0f)
 
-                // Head shadow: as the source passes behind the head its high
-                // frequencies lose the direct path, so the panned core dims
-                // toward a warm one-pole low-pass there. This is what turns
-                // the flat left-right circle into something that passes
-                // behind you. Applied before the ring write so both ears
-                // share one shadow state and the overall energy stays put.
-                val shadowAlpha = (1.0 - 0.66 * behindness).toFloat()
-                shadowState += shadowAlpha * (monoHigh - shadowState)
+        ensureConfigured(sampleRateHz)
 
-                // Interaural time difference: the ear on the far side of the
-                // swing hears the panned core up to 0.6 ms later, the exact
-                // cue human hearing uses to judge direction. Per-ear delayed
-                // taps of the mono ring replace the shared pan core.
-                if (itdBuf.isNotEmpty()) {
-                    itdBuf[itdIdx] = shadowState
-                }
-                val n = itdBuf.size
-                val panDepth = 0.62f
-                // Fractional (linearly interpolated) per-ear delay taps. The
-                // old taps stepped a whole sample at a time, so the swing
-                // moved in tiny stairs you could hear as a zipper on 8D and
-                // a flutter on 16D. Reading between the two nearest samples
-                // keeps the motion continuous instead.
-                val coreL: Float
-                val coreR: Float
-                if (n > 0) {
-                    val maxDelay = (n - 2).coerceAtLeast(0).toFloat()
-                    val delayLs = (itdMaxSamples * lateral.coerceAtLeast(0f)).coerceIn(0f, maxDelay)
-                    val delayRs = (itdMaxSamples * (-lateral).coerceAtLeast(0f)).coerceIn(0f, maxDelay)
-                    val dL0 = delayLs.toInt()
-                    val fracL = delayLs - dL0
-                    val dR0 = delayRs.toInt()
-                    val fracR = delayRs - dR0
-                    val iL0 = (itdIdx - dL0 + n) % n
-                    val iL1 = (itdIdx - dL0 - 1 + n) % n
-                    val iR0 = (itdIdx - dR0 + n) % n
-                    val iR1 = (itdIdx - dR0 - 1 + n) % n
-                    coreL = (itdBuf[iL0] * (1f - fracL) + itdBuf[iL1] * fracL) * panL * panDepth
-                    coreR = (itdBuf[iR0] * (1f - fracR) + itdBuf[iR1] * fracR) * panR * panDepth
-                } else {
-                    coreL = mono * panL * panDepth
-                    coreR = mono * panR * panDepth
-                }
-                itdIdx = if (n > 0) (itdIdx + 1) % n else 0
+        val buf = output.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val startByte = buf.position()
+        val frameCount = buf.remaining() / 8
+        if (frameCount <= 0) return
 
-                val dry = 0.48f
-                val wetMix = 0.22f
-                val outL = ((l * dry + coreL + monoLow * BASS_KEEP + wet * panL * wetMix) * 0.80f).coerceIn(-1.0f, 1.0f)
-                val outR = ((r * dry + coreR + monoLow * BASS_KEEP + wet * panR * wetMix) * 0.80f).coerceIn(-1.0f, 1.0f)
-                // Fade the whole effect in over the engage ramp: ramp 0 is
-                // plain passthrough, 1 is the full 8D / 16D mix above.
-                val ramp = if (engageRampFrames > 0) {
-                    engageRampFrames--
-                    1f - engageRampFrames.toFloat() / engageRampTotal.toFloat()
-                } else 1f
-                val rel = if (releaseRampFrames > 0) {
-                    releaseRampFrames--
-                    releaseRampFrames.toFloat() / releaseRampTotal.toFloat()
-                } else 1f
-                val blend = ramp * iWet * rel
-                output.putFloat(pos, (l + (outL - l) * blend).coerceIn(-1.0f, 1.0f))
-                output.putFloat(pos + Float.SIZE_BYTES, (r + (outR - r) * blend).coerceIn(-1.0f, 1.0f))
-                pos += 2 * Float.SIZE_BYTES
+        dirty = true
+        val target16D = if (activeMode == SpatializationMode.D16) 1f else 0f
+        val targetIntensity = intensity.coerceIn(0f, 1f)
+        val targetSpace = roomSpace.coerceIn(0f, 1f)
+        val targetSpeed = speedScale.coerceIn(0.4f, 2.2f)
+        val currentPath = path
+
+        val rAlpha = rampAlpha
+        val bAlpha = bassAlpha
+        val hAlpha = haloSplitAlpha
+        val sr = sampleRateHz
+        val twoPi = TWO_PI
+        val baseInc = twoPi * BASE_ORBIT_HZ * invSampleRate
+
+        var blend = modeBlend
+        var blend16 = smooth16D
+        var effInt = smoothIntensity
+        var effSpc = smoothSpace
+        var spd = smoothSpeed
+        var ph = phase
+
+        var bLpL = bassLpL
+        var bLpR = bassLpR
+        var hLpL = haloLpL
+        var hLpR = haloLpR
+
+        var byteIdx = startByte
+        for (i in 0 until frameCount) {
+            blend += (targetOn - blend) * rAlpha
+            blend16 += (target16D - blend16) * rAlpha
+            effInt += (targetIntensity - effInt) * rAlpha
+            effSpc += (targetSpace - effSpc) * rAlpha
+            spd += (targetSpeed - spd) * rAlpha
+
+            val rawL = buf.getFloat(byteIdx)
+            val rawR = buf.getFloat(byteIdx + 4)
+
+            // 1. Sub/low-bass anchor (< 115 Hz) preserves center punch while highs orbit.
+            bLpL += (rawL - bLpL) * bAlpha
+            bLpR += (rawR - bLpR) * bAlpha
+            val hiL = rawL - bLpL
+            val hiR = rawR - bLpR
+
+            // 2. Path trajectories for primary (theta1) and complementary 16D layer (theta2).
+            val phF = ph
+            val theta1: Double
+            val theta2: Double
+            val proximity: Float
+            when (currentPath) {
+                SpatialPath.CLASSIC -> {
+                    theta1 = phF
+                    theta2 = -phF + 0.85
+                    proximity = 1f
+                }
+                SpatialPath.ORBIT -> {
+                    theta1 = phF + 0.25 * sin(2.0 * phF)
+                    theta2 = -(phF * 1.25) + 1.1
+                    proximity = (0.88 + 0.22 * (-cos(2.0 * phF))).toFloat()
+                }
+                SpatialPath.FIGURE8 -> {
+                    val x = sin(phF)
+                    val y = cos(2.0 * phF)
+                    theta1 = atan2(x, y)
+                    theta2 = atan2(-x, -y)
+                    proximity = (0.90 + 0.18 * cos(phF)).toFloat()
+                }
             }
-            panRad = theta
-            alternationPhase = alt
-        } finally {
-            output.order(originalOrder)
+
+            // 3. Decompose sources for 8D (virtual stereo pair) vs 16D (core + counter-rotating halo).
+            hLpL += (hiL - hLpL) * hAlpha
+            hLpR += (hiR - hLpR) * hAlpha
+            val midHi = (hiL + hiR) * 0.5f
+            val sideHi = (hiL - hiR) * 0.5f
+            val airL = hiL - hLpL
+            val airR = hiR - hLpR
+
+            val d8SrcA = hiL * 0.56f
+            val d8SrcB = hiR * 0.56f
+            val d8ThetaA = theta1 - 0.36
+            val d8ThetaB = theta1 + 0.36
+
+            val haloDelayed = haloApBuf[haloApPos]
+            val haloRaw = sideHi * 1.16f + (airL - airR) * 0.28f + (airL + airR) * 0.30f
+            val haloDiffused = -0.42f * haloRaw + haloDelayed
+            haloApBuf[haloApPos] = haloRaw + 0.42f * haloDiffused
+            haloApPos = if (haloApPos + 1 >= haloApLen) 0 else haloApPos + 1
+
+            val d16SrcA = midHi * 0.84f
+            val d16SrcB = haloDiffused * 0.92f
+
+            val inv16 = 1f - blend16
+            val srcA = d8SrcA * inv16 + d16SrcA * blend16
+            val srcB = d8SrcB * inv16 + d16SrcB * blend16
+            val thA = d8ThetaA * inv16 + theta1 * blend16
+            val thB = d8ThetaB * inv16 + theta2 * blend16
+
+            // 4. Binaural Woodworth ITD + ILD + Contralateral Head-Shadow LPF for both sources.
+            itdRingA[itdPos] = srcA
+            itdRingB[itdPos] = srcB
+            val depth = (effInt * proximity).coerceIn(0f, 1.15f)
+            renderBinauralSource(srcA, itdRingA, thA, depth, sr, isSourceA = true)
+            val lA = panResL
+            val rA = panResR
+            renderBinauralSource(srcB, itdRingB, thB, depth, sr, isSourceA = false)
+            var lB = panResL
+            var rB = panResR
+            itdPos = if (itdPos + 1 >= itdCap) 0 else itdPos + 1
+
+            // 5. 16D Overhead Elevation Pinna Shimmer applied selectively to the Halo layer.
+            val elev = sin(phF * 1.5) * effInt * blend16
+            lB = elevSvfL.process(lB, 1.6, 3.2 * elev)
+            rB = elevSvfR.process(rB, 1.6, -2.8 * elev)
+
+            var earL = lA + lB
+            var earR = rA + rB
+
+            // 6. Front / Back Pinna TPT SVF (behind-head concha notch & presence shading).
+            val fbCos = cos(theta1).toFloat()
+            val frontness = if (fbCos > 0f) fbCos else 0f
+            val backness = if (fbCos < 0f) -fbCos else 0f
+            val presDb = (2.0f * frontness - 3.2f * backness) * effInt
+            val notchDb = (-5.4f * backness.pow(1.1f)) * effInt
+            earL = pinnaPresL.process(earL, 1.1, presDb.toDouble())
+            earR = pinnaPresR.process(earR, 1.1, presDb.toDouble())
+            earL = pinnaNotchL.process(earL, 2.4, notchDb.toDouble())
+            earR = pinnaNotchR.process(earR, 2.4, notchDb.toDouble())
+
+            // 7. Re-anchor low-end bass cleanly.
+            val bassM = (bLpL + bLpR) * 0.5f
+            val bassS = (bLpL - bLpR) * 0.5f
+            val bassPan = sin(theta1).toFloat() * 0.22f * effInt
+            earL += bassM * (1f - bassPan) + bassS * 0.5f
+            earR += bassM * (1f + bassPan) - bassS * 0.5f
+
+            // 8. Pre-delayed cross-ear early reflections + 4-line Householder FDN reverb.
+            preBufL[prePos] = earL
+            preBufR[prePos] = earR
+
+            val preL8 = preBufL[wrapIdx(prePos - preDelay8DSamps, preCap)]
+            val preR8 = preBufR[wrapIdx(prePos - preDelay8DSamps, preCap)]
+            val preL16 = preBufL[wrapIdx(prePos - preDelay16DSamps, preCap)]
+            val preR16 = preBufR[wrapIdx(prePos - preDelay16DSamps, preCap)]
+            val pL = preL8 * inv16 + preL16 * blend16
+            val pR = preR8 * inv16 + preR16 * blend16
+
+            // Cross-ear early reflections: contralateral bounce arrives first, externalizing stage.
+            val erL = preBufR[wrapIdx(prePos - erTapCross1, preCap)] * 0.26f +
+                preBufL[wrapIdx(prePos - erTapSame1, preCap)] * 0.16f
+            val erR = preBufL[wrapIdx(prePos - erTapCross2, preCap)] * 0.26f +
+                preBufR[wrapIdx(prePos - erTapSame2, preCap)] * 0.16f
+            prePos = if (prePos + 1 >= preCap) 0 else prePos + 1
+
+            val injM = (pL + pR) * 0.35f
+            val injS = (pL - pR) * 0.35f
+            val dAlpha = dampAlpha8D * inv16 + dampAlpha16D * blend16
+
+            var t0 = 0f
+            var t1 = 0f
+            var t2 = 0f
+            var t3 = 0f
+            for (j in 0 until FDN_LINES) {
+                val p = fdnPos[j]
+                val rawTap = fdnBufs[j][p]
+                val d = fdnDamp[j] + (rawTap - fdnDamp[j]) * dAlpha
+                fdnDamp[j] = d
+                val loopG = fdnGains8D[j] * inv16 + fdnGains16D[j] * blend16
+                val weighted = d * loopG
+                when (j) {
+                    0 -> t0 = weighted
+                    1 -> t1 = weighted
+                    2 -> t2 = weighted
+                    else -> t3 = weighted
+                }
+            }
+            val hSum = 0.5f * (t0 + t1 + t2 + t3)
+            writeFdnLine(0, (t0 - hSum) + (injM + injS))
+            writeFdnLine(1, (t1 - hSum) + (injM - injS))
+            writeFdnLine(2, (t2 - hSum) + (injM - injS * 0.7f))
+            writeFdnLine(3, (t3 - hSum) + (injM + injS * 0.7f))
+
+            val revL = (t0 + t2 - t1 - t3) * 0.5f
+            val revR = (t0 - t2 + t1 - t3) * 0.5f
+
+            val wetScale = (0.26f * inv16 + 0.35f * blend16) * effSpc
+            val dryScale = 1f / (1f + 0.08f * effSpc)
+            val makeup = 1.04f * inv16 + 1.08f * blend16
+
+            val wetL = (earL * dryScale + (revL + erL) * wetScale) * makeup
+            val wetR = (earR * dryScale + (revR + erR) * wetScale) * makeup
+
+            val outL = softLimit(rawL + (wetL - rawL) * blend)
+            val outR = softLimit(rawR + (wetR - rawR) * blend)
+
+            buf.putFloat(byteIdx, outL)
+            buf.putFloat(byteIdx + 4, outR)
+            byteIdx += 8
+
+            ph += baseInc * spd
+            if (ph >= twoPi) ph -= twoPi
         }
+
+        modeBlend = blend
+        smooth16D = blend16
+        smoothIntensity = effInt
+        smoothSpace = effSpc
+        smoothSpeed = spd
+        phase = ph
+        bassLpL = bLpL
+        bassLpR = bLpR
+        haloLpL = hLpL
+        haloLpR = hLpR
     }
 
     fun reset() {
-        panRad = 0.0
-        breatheRad = 0.0
-        alternationPhase = 0.0
-        shadowState = 0f
-        bassSplitState = 0f
-        engageRampFrames = 0
-        engageRampTotal = 0
-        pendingEngageRamp = false
-        pendingReleaseRamp = false
-        releaseRampFrames = 0
-        releaseRampTotal = 0
-        itdBuf = FloatArray(0)
-        itdIdx = 0
-        itdMaxSamples = 0
-        reverbRateHz = 0
-        combBuf = emptyArray()
-        allpassBuf = emptyArray()
+        phase = 0.0
+        modeBlend = 0f
+        smooth16D = if (mode == SpatializationMode.D16) 1f else 0f
+        smoothIntensity = intensity.coerceIn(0f, 1f)
+        smoothSpace = roomSpace.coerceIn(0f, 1f)
+        smoothSpeed = speedScale.coerceIn(0.4f, 2.2f)
+        resetAudioState()
+    }
+
+    private fun resetAudioState() {
+        bassLpL = 0f
+        bassLpR = 0f
+        haloLpL = 0f
+        haloLpR = 0f
+        shadow1L = 0f
+        shadow1R = 0f
+        shadow2L = 0f
+        shadow2R = 0f
+        itdPos = 0
+        haloApPos = 0
+        prePos = 0
+        if (itdRingA.isNotEmpty()) itdRingA.fill(0f)
+        if (itdRingB.isNotEmpty()) itdRingB.fill(0f)
+        if (haloApBuf.isNotEmpty()) haloApBuf.fill(0f)
+        if (preBufL.isNotEmpty()) preBufL.fill(0f)
+        if (preBufR.isNotEmpty()) preBufR.fill(0f)
+        pinnaPresL.reset()
+        pinnaPresR.reset()
+        pinnaNotchL.reset()
+        pinnaNotchR.reset()
+        elevSvfL.reset()
+        elevSvfR.reset()
+        for (j in 0 until FDN_LINES) {
+            if (fdnBufs[j].isNotEmpty()) fdnBufs[j].fill(0f)
+            fdnPos[j] = 0
+            fdnDamp[j] = 0f
+        }
+        dirty = false
+    }
+
+    private fun writeFdnLine(idx: Int, value: Float) {
+        val len = fdnLens[idx]
+        var p = fdnPos[idx]
+        fdnBufs[idx][p] = value
+        p += 1
+        fdnPos[idx] = if (p >= len) 0 else p
+    }
+
+    private fun renderBinauralSource(
+        srcVal: Float,
+        ring: FloatArray,
+        theta: Double,
+        depth: Float,
+        sr: Int,
+        isSourceA: Boolean,
+    ) {
+        val s = sin(theta).toFloat()
+        val effS = (s * depth).coerceIn(-1f, 1f)
+        val rightW = 0.5f * (1f + effS)
+        val leftW = 1f - rightW
+
+        // Vivid ILD curve: near ear strong, far ear smoothly shaded down to ~-12 dB at depth=1.
+        val floor = 1f - 0.78f * depth.coerceIn(0f, 1f)
+        val span = 1.02f - floor
+        var gL = floor + span * leftW.pow(0.72f)
+        var gR = floor + span * rightW.pow(0.72f)
+        val rmsNorm = sqrt((gL * gL + gR * gR) * 0.5f)
+        if (rmsNorm > 1e-4f) {
+            gL /= rmsNorm
+            gR /= rmsNorm
+        }
+
+        // Woodworth spherical-head ITD (far ear only): tau = (a/c) * (|lat| + |sin(theta)|).
+        val latAbs = abs(asin(effS.coerceIn(-1f, 1f)))
+        val itdSamps = WOODWORTH_SCALE * (latAbs + abs(effS)) * sr
+        val farRaw = readItdFractional(ring, itdSamps)
+
+        val fcNear = 18000.0
+        val fcFar = 16000.0 - 14600.0 * abs(effS).toDouble().pow(0.85)
+        val aNear = onePoleCoeff(fcNear, sr)
+        val aFar = onePoleCoeff(fcFar, sr)
+
+        var shL = if (isSourceA) shadow1L else shadow2L
+        var shR = if (isSourceA) shadow1R else shadow2R
+
+        if (effS >= 0f) {
+            shR += (srcVal - shR) * aNear
+            shL += (farRaw - shL) * aFar
+            panResL = shL * gL
+            panResR = srcVal * gR
+        } else {
+            shL += (srcVal - shL) * aNear
+            shR += (farRaw - shR) * aFar
+            panResL = srcVal * gL
+            panResR = shR * gR
+        }
+
+        if (isSourceA) {
+            shadow1L = shL
+            shadow1R = shR
+        } else {
+            shadow2L = shL
+            shadow2R = shR
+        }
+    }
+
+    private fun readItdFractional(ring: FloatArray, delaySamples: Float): Float {
+        val d = delaySamples.coerceIn(0f, (itdCap - 3).toFloat())
+        val intDelay = d.toInt()
+        val frac = d - intDelay
+        val idxA = wrapIdx(itdPos - intDelay, itdCap)
+        val idxB = wrapIdx(idxA - 1, itdCap)
+        return ring[idxA] * (1f - frac) + ring[idxB] * frac
+    }
+
+    private fun ensureConfigured(sampleRateHz: Int) {
+        if (configuredRate == sampleRateHz && itdCap > 0) return
+        configuredRate = sampleRateHz
+        invSampleRate = 1.0 / sampleRateHz.toDouble()
+
+        rampAlpha = (1.0 - exp(-1.0 / (0.025 * sampleRateHz))).toFloat().coerceIn(0.0002f, 0.5f)
+        bassAlpha = onePoleCoeff(115.0, sampleRateHz)
+        haloSplitAlpha = onePoleCoeff(2400.0, sampleRateHz)
+
+        pinnaPresL.configure(3200.0, sampleRateHz)
+        pinnaPresR.configure(3200.0, sampleRateHz)
+        pinnaNotchL.configure(7600.0, sampleRateHz)
+        pinnaNotchR.configure(7600.0, sampleRateHz)
+        elevSvfL.configure(8400.0, sampleRateHz)
+        elevSvfR.configure(8400.0, sampleRateHz)
+
+        itdCap = (sampleRateHz * 0.002f).toInt().coerceAtLeast(64)
+        itdRingA = FloatArray(itdCap)
+        itdRingB = FloatArray(itdCap)
+
+        haloApLen = ((sampleRateHz * 0.0041f).toInt().coerceAtLeast(19)) or 1
+        haloApBuf = FloatArray(haloApLen)
+
+        preCap = (sampleRateHz * 0.040f).toInt().coerceAtLeast(64)
+        preBufL = FloatArray(preCap)
+        preBufR = FloatArray(preCap)
+        preDelay8DSamps = (sampleRateHz * 0.015f).toInt().coerceIn(8, preCap - 2)
+        preDelay16DSamps = (sampleRateHz * 0.025f).toInt().coerceIn(12, preCap - 2)
+        erTapCross1 = (sampleRateHz * 0.011f).toInt().coerceIn(4, preCap - 2)
+        erTapCross2 = (sampleRateHz * 0.013f).toInt().coerceIn(4, preCap - 2)
+        erTapSame1 = (sampleRateHz * 0.019f).toInt().coerceIn(6, preCap - 2)
+        erTapSame2 = (sampleRateHz * 0.022f).toInt().coerceIn(6, preCap - 2)
+
+        dampAlpha8D = onePoleCoeff(4200.0, sampleRateHz)
+        dampAlpha16D = onePoleCoeff(5200.0, sampleRateHz)
+
+        // Pairwise-coprime prime-derived delay lengths eliminate metallic flutter modes.
+        val baseMs = floatArrayOf(27.1f, 35.3f, 44.9f, 56.3f)
+        for (j in 0 until FDN_LINES) {
+            var len = (sampleRateHz * baseMs[j] / 1000f).toInt().coerceAtLeast(31) or 1
+            while (hasCommonFactor(len, fdnLens, j)) {
+                len += 2
+            }
+            fdnLens[j] = len
+            fdnBufs[j] = FloatArray(len)
+            val delaySec = len.toDouble() / sampleRateHz.toDouble()
+            fdnGains8D[j] = 10.0.pow(-3.0 * delaySec / 0.55).toFloat()
+            fdnGains16D[j] = 10.0.pow(-3.0 * delaySec / 1.15).toFloat()
+        }
+
+        resetAudioState()
+    }
+
+    private fun onePoleCoeff(cutoffHz: Double, sr: Int): Float {
+        val safeHz = cutoffHz.coerceIn(10.0, sr * 0.42)
+        return (1.0 - exp(-TWO_PI * safeHz / sr)).toFloat().coerceIn(0.0001f, 0.99f)
+    }
+
+    private fun wrapIdx(idx: Int, cap: Int): Int {
+        val m = idx % cap
+        return if (m < 0) m + cap else m
+    }
+
+    private fun hasCommonFactor(candidate: Int, existing: IntArray, count: Int): Boolean {
+        for (k in 0 until count) {
+            if (gcd(candidate, existing[k]) != 1) return true
+        }
+        return false
+    }
+
+    private fun gcd(a: Int, b: Int): Int {
+        var x = a
+        var y = b
+        while (y != 0) {
+            val t = x % y
+            x = y
+            y = t
+        }
+        return x
+    }
+
+    private fun softLimit(x: Float): Float {
+        val a = if (x >= 0f) x else -x
+        if (a <= 0.94f) return x
+        val excess = a - 0.94f
+        val limited = 0.94f + 0.06f * tanh((excess / 0.06f).toDouble()).toFloat()
+        return if (x >= 0f) limited else -limited
+    }
+
+    /** Fixed-frequency Cytomic TPT SVF bell — click-free under rapid gain sweeps. */
+    private class TptBellSvf {
+        private var g = 0.25
+        private var ic1eq = 0.0
+        private var ic2eq = 0.0
+
+        fun configure(freqHz: Double, sr: Int) {
+            g = tan(PI * freqHz.coerceAtMost(sr * 0.42) / sr)
+        }
+
+        fun process(x: Float, q: Double, gainDb: Double): Float {
+            val a = exp(gainDb * DB_TO_BELL_A)
+            val k = 1.0 / (q * a)
+            val a1 = 1.0 / (1.0 + g * (g + k))
+            val a2 = g * a1
+            val a3 = g * a2
+            val xd = x.toDouble()
+            val v3 = xd - ic2eq
+            val v1 = a1 * ic1eq + a2 * v3
+            val v2 = ic2eq + a2 * ic1eq + a3 * v3
+            ic1eq = 2.0 * v1 - ic1eq
+            ic2eq = 2.0 * v2 - ic2eq
+            return (xd + k * (a * a - 1.0) * v1).toFloat()
+        }
+
+        fun reset() {
+            ic1eq = 0.0
+            ic2eq = 0.0
+        }
+
+        private companion object {
+            const val DB_TO_BELL_A = 0.05756462732485114 // ln(10) / 40
+        }
     }
 
     private companion object {
-        const val TAU = 2.0 * PI
-        /** Per-ear gain of the centered bass band (matches the pan core's average level). */
-        const val BASS_KEEP = 0.75f
+        const val TWO_PI = 2.0 * PI
+        const val BASE_ORBIT_HZ = 0.115
+        const val WOODWORTH_SCALE = 0.0875f / 344.0f // ~254.36 us nominal head radius/speed of sound
+        const val FDN_LINES = 4
     }
 }

@@ -370,7 +370,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             for ((enabled, gains) in eqPreviews) {
                 try {
-                    audioEffectsEngine.previewMusicoletEq(enabled, gains)
+                    audioEffectsEngine.previewFallbackEq(enabled, gains)
                 applyNativeAudio { it.setEqualizer(enabled, gains) }
                 } catch (error: CancellationException) {
                     throw error

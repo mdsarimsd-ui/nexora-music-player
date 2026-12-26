@@ -651,6 +651,7 @@ internal fun MusicPlayer.updateSignalPath() {
                 exclusiveFailureReason = exclusiveUsbOutput.lastFailureReason.takeIf { !exclusive },
                 clockFallbackResampled = clockFallback,
                 wireBits = exclusiveUsbOutput.activeWireBits(),
+                spatialMode = spatializationMode,
             ),
         )
     }

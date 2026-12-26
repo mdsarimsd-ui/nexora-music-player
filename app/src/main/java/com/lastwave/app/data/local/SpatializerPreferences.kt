@@ -16,6 +16,7 @@ private const val SPATIAL_KEY_PREFIX = "lw_spatial_track_"
 private const val SPATIAL_PATH_PREFIX = "lw_spatial_path_"
 private const val SPATIAL_SPEED_PREFIX = "lw_spatial_speed_"
 private const val SPATIAL_INTENSITY_PREFIX = "lw_spatial_intensity_"
+private const val SPATIAL_SPACE_PREFIX = "lw_spatial_space_"
 private const val SPATIAL_KEY_MAX_LENGTH = 160
 
 /**
@@ -74,6 +75,17 @@ class SpatializerPreferences @Inject constructor(
         }
     }
 
+    /** Room / Hall reverb depth (0 dry .. 1 lush hall), default 0.65. */
+    fun roomSpaceFor(trackKey: String): Flow<Float> = dataStore.data.map { prefs ->
+        prefs[spacePreferenceKey(trackKey)]?.coerceIn(0f, 1f) ?: 0.65f
+    }
+
+    suspend fun setRoomSpace(trackKey: String, space: Float) {
+        dataStore.edit { prefs ->
+            prefs[spacePreferenceKey(trackKey)] = space.coerceIn(0f, 1f)
+        }
+    }
+
     private fun preferenceKey(trackKey: String) =
         stringPreferencesKey(SPATIAL_KEY_PREFIX + trackKey.take(SPATIAL_KEY_MAX_LENGTH))
 
@@ -85,6 +97,9 @@ class SpatializerPreferences @Inject constructor(
 
     private fun intensityPreferenceKey(trackKey: String) =
         floatPreferencesKey(SPATIAL_INTENSITY_PREFIX + trackKey.take(SPATIAL_KEY_MAX_LENGTH))
+
+    private fun spacePreferenceKey(trackKey: String) =
+        floatPreferencesKey(SPATIAL_SPACE_PREFIX + trackKey.take(SPATIAL_KEY_MAX_LENGTH))
 
     private fun decode(stored: String?): SpatializationMode = when (stored) {
         SpatializationMode.D8.name -> SpatializationMode.D8

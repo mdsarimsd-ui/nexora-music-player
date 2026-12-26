@@ -96,6 +96,8 @@ data class SignalPathInput(
     val wireBits: Int = 0,
     /** AutoEQ / manual parametric EQ is changing the signal (any route). */
     val parametricEqActive: Boolean = false,
+    /** Active in-app 8D / 16D binaural spatializer mode. */
+    val spatialMode: SpatializationMode = SpatializationMode.OFF,
 )
 
 /**
@@ -136,6 +138,8 @@ data class SignalPathReport(
     val bypassRequested: Boolean = false,
     /** AutoEQ is applied by Nexora: never bit-perfect, but still "Direct + EQ". */
     val parametricEqActive: Boolean = false,
+    val dspBypassActive: Boolean = false,
+    val spatialMode: SpatializationMode = SpatializationMode.OFF,
     // Poweramp pipeline fields:
     val outputEngineName: String = "Android AudioTrack",
     val outputRateHz: Int = 0,
@@ -623,10 +627,11 @@ private fun finishReport(
         }
     }
 
-    val dspSum = if (i.dspBypassEnabled && !i.crossfadeMixing && i.speed == 1f) {
-        "Float64/Float32 • No DSP"
-    } else {
-        "Float32 • Active DSP"
+    val spatialActive = !i.dspBypassEnabled && i.spatialMode != SpatializationMode.OFF
+    val dspSum = when {
+        i.dspBypassEnabled && !i.crossfadeMixing && i.speed == 1f -> "Float64/Float32 • No DSP"
+        spatialActive -> "Float32 • Active DSP (${i.spatialMode.label} Binaural)"
+        else -> "Float32 • Active DSP"
     }
 
     val fidelity = when {
@@ -658,6 +663,8 @@ private fun finishReport(
         internalSession = internal,
         bypassRequested = i.bypassRequested,
         parametricEqActive = i.parametricEqActive,
+        dspBypassActive = i.dspBypassEnabled,
+        spatialMode = i.spatialMode,
         outputEngineName = engine,
         outputRateHz = outRate,
         outputBits = outBits,

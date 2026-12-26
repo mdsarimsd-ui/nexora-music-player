@@ -537,6 +537,7 @@ internal fun FullPlayer(
     val spatialPathUi by playerViewModel.spatialPath.collectAsStateWithLifecycle()
     val spatialSpeedUi by playerViewModel.spatialSpeed.collectAsStateWithLifecycle()
     val spatialIntensityUi by playerViewModel.spatialIntensity.collectAsStateWithLifecycle()
+    val spatialRoomSpaceUi by playerViewModel.spatialRoomSpace.collectAsStateWithLifecycle()
     val signalPath by player.signalPath.collectAsStateWithLifecycle()
     val usbDac by player.usbDacState.collectAsStateWithLifecycle()
     var isArtworkDragging by remember(track.videoId, track.title) { mutableStateOf(false) }
@@ -1118,7 +1119,7 @@ internal fun FullPlayer(
                 var spatialPanelTick by remember { mutableIntStateOf(0) }
                 LaunchedEffect(spatialPanelOpen, spatialMode, spatialPanelTick) {
                     if (spatialPanelOpen && spatialMode != SpatializationMode.OFF) {
-                        delay(5000)
+                        delay(9000)
                         spatialPanelOpen = false
                     }
                 }
@@ -1227,36 +1228,25 @@ internal fun FullPlayer(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (currentTab == FullPlayerTab.NOW_PLAYING) {
-                                    LiquidGlassSurface(
-                                        onClick = hapticClick {
-                                            val next = when (spatialMode) {
-                                                SpatializationMode.OFF -> SpatializationMode.D8
-                                                SpatializationMode.D8 -> SpatializationMode.D16
-                                                SpatializationMode.D16 -> SpatializationMode.OFF
-                                            }
+                                    SpatialHeaderPill(
+                                        mode = spatialMode,
+                                        panelOpen = spatialPanelOpen,
+                                        isThemeLight = isThemeLight,
+                                        onSelectMode = { next ->
                                             playerViewModel.setSpatialization(next)
-                                            if (next != SpatializationMode.OFF) {
-                                                spatialPanelOpen = true
-                                                spatialPanelTick++
+                                            if (next == SpatializationMode.OFF) {
+                                                spatialPanelOpen = false
                                             }
                                         },
-                                        shape = CircleShape,
-                                        color = if (spatialMode != SpatializationMode.OFF) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                        else liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
-                                        contentColor = if (spatialMode != SpatializationMode.OFF) MaterialTheme.colorScheme.primary else (if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f)),
-                                        glassModifier = Modifier.liquidGlassChrome(
-                                            CircleShape,
-                                            LocalLiquidGlass.current,
-                                            LiquidGlassPreset.FloatingControls,
-                                        ),
-                                        modifier = Modifier.size(44.dp),
-                                    ) {
-                                        Text(
-                                            text = if (spatialMode != SpatializationMode.OFF) spatialMode.label else "8D",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
+                                        onOpenPanel = {
+                                            spatialPanelOpen = true
+                                            spatialPanelTick++
+                                        },
+                                        onTogglePanel = {
+                                            spatialPanelOpen = !spatialPanelOpen
+                                            if (spatialPanelOpen) spatialPanelTick++
+                                        },
+                                    )
                                 }
                                 if (currentTab == FullPlayerTab.NOW_PLAYING) {
                                     LiquidGlassSurface(
@@ -1344,102 +1334,46 @@ internal fun FullPlayer(
                                 }
                             }
                         }
-                        if (currentTab == FullPlayerTab.NOW_PLAYING && spatialMode != SpatializationMode.OFF && spatialPanelOpen) {
-                            // 8D / 16D movement strip: pick the path the source
-                            // travels and how fast it circles around the head.
-                            var speedDrag by remember { mutableStateOf<Float?>(null) }
-                            var intensityDrag by remember { mutableStateOf<Float?>(null) }
-                            LiquidGlassSurface(
-                                onClick = {},
-                                shape = RoundedCornerShape(24.dp),
-                                color = liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.14f)),
-                                contentColor = if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f),
-                                glassModifier = Modifier.liquidGlassChrome(
-                                    RoundedCornerShape(24.dp),
-                                    LocalLiquidGlass.current,
-                                    LiquidGlassPreset.FloatingControls,
-                                ),
-                                modifier = Modifier
-                                    .align(Alignment.CenterHorizontally)
-                                    .padding(horizontal = 28.dp)
-                                    .fillMaxWidth()
-                                    .height(168.dp),
-                            ) {
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf(SpatialPath.CLASSIC, SpatialPath.ORBIT, SpatialPath.FIGURE8).forEach { pathOption ->
-                                            val selected = spatialPathUi == pathOption
-                                            LiquidGlassSurface(
-                                                onClick = hapticClick { playerViewModel.setSpatialPath(pathOption); spatialPanelTick++ },
-                                                shape = CircleShape,
-                                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                                                else liquidGlassContainerColor(if (isThemeLight) Color.Black.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.10f)),
-                                                contentColor = if (selected) MaterialTheme.colorScheme.primary
-                                                else (if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.88f)),
-                                                glassModifier = Modifier.liquidGlassChrome(
-                                                    CircleShape,
-                                                    LocalLiquidGlass.current,
-                                                    LiquidGlassPreset.FloatingControls,
-                                                ),
-                                                modifier = Modifier.weight(1f).height(32.dp),
-                                            ) {
-                                                Text(
-                                                    text = pathOption.label,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                                                )
-                                            }
-                                        }
+                        AnimatedVisibility(
+                            visible = currentTab == FullPlayerTab.NOW_PLAYING && spatialPanelOpen,
+                            enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                            exit = fadeOut(tween(180)) + shrinkVertically(tween(200)),
+                        ) {
+                            SpatialControlPanel(
+                                mode = spatialMode,
+                                path = spatialPathUi,
+                                speed = spatialSpeedUi,
+                                intensity = spatialIntensityUi,
+                                roomSpace = spatialRoomSpaceUi,
+                                isThemeLight = isThemeLight,
+                                bitPerfectBypassActive = signalPath.dspBypassActive,
+                                onInteraction = { spatialPanelTick++ },
+                                onSelectMode = { next ->
+                                    playerViewModel.setSpatialization(next)
+                                    if (next == SpatializationMode.OFF) {
+                                        spatialPanelOpen = false
+                                    } else {
+                                        spatialPanelTick++
                                     }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "Slow",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                        Slider(
-                                            value = speedDrag ?: spatialSpeedUi,
-                                            onValueChange = { speedDrag = it; spatialPanelTick++ },
-                                            onValueChangeFinished = {
-                                                speedDrag?.let { playerViewModel.setSpatialSpeed(it) }
-                                                speedDrag = null
-                                            },
-                                            valueRange = 0.5f..2f,
-                                            steps = 5,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(horizontal = 10.dp),
-                                        )
-                                        Text(
-                                            text = "Fast",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                    }
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = "Subtle",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                        Slider(
-                                            value = intensityDrag ?: spatialIntensityUi,
-                                            onValueChange = { intensityDrag = it; spatialPanelTick++ },
-                                            onValueChangeFinished = {
-                                                intensityDrag?.let { playerViewModel.setSpatialIntensity(it) }
-                                                intensityDrag = null
-                                            },
-                                            valueRange = 0f..1f,
-                                            steps = 9,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(horizontal = 10.dp),
-                                        )
-                                        Text(
-                                            text = "Full",
-                                            style = MaterialTheme.typography.labelSmall,
-                                        )
-                                    }
-                                }
-                            }
+                                },
+                                onSelectPath = { pathOption ->
+                                    playerViewModel.setSpatialPath(pathOption)
+                                    spatialPanelTick++
+                                },
+                                onSpeedChange = { value, persist ->
+                                    if (persist) playerViewModel.setSpatialSpeed(value)
+                                    else playerViewModel.previewSpatialSpeed(value)
+                                },
+                                onIntensityChange = { value, persist ->
+                                    if (persist) playerViewModel.setSpatialIntensity(value)
+                                    else playerViewModel.previewSpatialIntensity(value)
+                                },
+                                onRoomSpaceChange = { value, persist ->
+                                    if (persist) playerViewModel.setSpatialRoomSpace(value)
+                                    else playerViewModel.previewSpatialRoomSpace(value)
+                                },
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                            )
                         }
                         Spacer(Modifier.height(6.dp))
                     }
@@ -1624,6 +1558,26 @@ internal fun FullPlayer(
                                     onEnterFullscreen = { isVideoFullscreen = true },
                                     onToggleVideo = onToggleSyncedVideo,
                                     resolvedArtworkUrl = resolvedAmbientUrl,
+                                    spatialMode = spatialMode,
+                                    spatialPath = spatialPathUi,
+                                    spatialSpeed = spatialSpeedUi,
+                                    spatialIntensity = spatialIntensityUi,
+                                    spatialRoomSpace = spatialRoomSpaceUi,
+                                    bitPerfectBypassActive = signalPath.dspBypassActive,
+                                    onSelectSpatialMode = playerViewModel::setSpatialization,
+                                    onSelectSpatialPath = playerViewModel::setSpatialPath,
+                                    onSpatialSpeedChange = { value, persist ->
+                                        if (persist) playerViewModel.setSpatialSpeed(value)
+                                        else playerViewModel.previewSpatialSpeed(value)
+                                    },
+                                    onSpatialIntensityChange = { value, persist ->
+                                        if (persist) playerViewModel.setSpatialIntensity(value)
+                                        else playerViewModel.previewSpatialIntensity(value)
+                                    },
+                                    onSpatialRoomSpaceChange = { value, persist ->
+                                        if (persist) playerViewModel.setSpatialRoomSpace(value)
+                                        else playerViewModel.previewSpatialRoomSpace(value)
+                                    },
                                 )
                             } else {
                                 // â”€â”€ Standard layout (lifted and balanced) â”€â”€â”€â”€â”€â”€

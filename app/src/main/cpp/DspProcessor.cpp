@@ -157,11 +157,11 @@ void DspProcessor::configure(double sampleRate) noexcept {
         kClarityBoxinessGainDb + static_cast<double>(currentClarityTrimsDb_[3]));
     // 5. Vocal presence & instrument detail: articulate 3400 Hz lift
     presenceDetail_ = Biquad::peaking(
-        sampleRate_, 3400.0, 1.00,
+        sampleRate_, 3400.0, 0.90,
         kClarityPresenceGainDb + static_cast<double>(currentClarityTrimsDb_[4]));
     // 6. Silky air shelf: pristine 10.5 kHz high-frequency extension
     airDetail_ = Biquad::highShelf(
-        sampleRate_, 11500.0, 0.80,
+        sampleRate_, 10500.0, 0.85,
         kClarityAirGainDb + static_cast<double>(currentClarityTrimsDb_[5]));
     // 7. Mono-Bass fold: two cascaded 130 Hz highpasses on the Side channel
     // (Linkwitz-Riley style, 24 dB/oct) so the low end locks to center with a
@@ -360,7 +360,7 @@ void DspProcessor::applyClarityTrim(std::size_t stage, float trimDb) noexcept {
             break;
         case 4:
             presenceDetail_.setPeaking(
-                sampleRate_, 3400.0, 0.85, kClarityPresenceGainDb + trim);
+                sampleRate_, 3400.0, 0.90, kClarityPresenceGainDb + trim);
             break;
         case 5:
             airDetail_.setHighShelf(
@@ -713,6 +713,9 @@ void DspProcessor::process(
         boxinessControl_.clear();
         presenceDetail_.clear();
         airDetail_.clear();
+        monoBassFilter_.clear();
+        monoBassFold2_.clear();
+        airExciterFilter_.clear();
         crossfeed_.clear();
         clarityChainActive_ = false;
     }

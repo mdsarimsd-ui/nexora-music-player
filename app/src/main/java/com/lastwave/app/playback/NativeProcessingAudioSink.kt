@@ -1756,6 +1756,8 @@ class NativeProcessingAudioSink(
 
     override fun flush() {
         directEq.reset()
+        spatializer.reset()
+        virtualizer?.reset()
         directEqBuffer = null
         eqCopySource = null
         hapticsBuffer = null
@@ -1802,6 +1804,8 @@ class NativeProcessingAudioSink(
 
     override fun reset() {
         directEq.reset()
+        spatializer.reset()
+        virtualizer?.reset()
         directEqBuffer = null
         eqCopySource = null
         eqCopy = null

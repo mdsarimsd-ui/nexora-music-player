@@ -626,7 +626,7 @@ class MusicPlayer @Inject constructor(
     /** Every ExoPlayer audio sink, so DAC routing/rate follow player rebuilds. */
     internal val audioSinks = CopyOnWriteArrayList<NativeProcessingAudioSink>()
     /** Per-song 8D / 16D spatialization the UI last asked for; sinks start here. */
-    @Volatile private var spatializationMode: SpatializationMode = SpatializationMode.OFF
+    @Volatile internal var spatializationMode: SpatializationMode = SpatializationMode.OFF
     internal val playerToSink = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Player, NativeProcessingAudioSink>())
     /** True while the usbdevfs exclusive session owns output. */
     @Volatile internal var usbExclusiveSinkActive = false
@@ -634,8 +634,10 @@ class MusicPlayer @Inject constructor(
 
     /** Applies the now-playing screen's 8D / 16D toggle to every audio sink. */
     fun setSpatializationMode(mode: SpatializationMode) {
+        if (spatializationMode == mode) return
         spatializationMode = mode
         audioSinks.forEach { it.spatializer.mode = mode }
+        updateSignalPath()
     }
 
     /** Movement path for 8D / 16D (Classic / Orbit / Figure 8). */
@@ -649,7 +651,7 @@ class MusicPlayer @Inject constructor(
     }
 
     fun setSpatialSpeed(speed: Float) {
-        val clamped = speed.coerceIn(0.5f, 2f)
+        val clamped = speed.coerceIn(0.4f, 2.2f)
         spatialSpeed = clamped
         audioSinks.forEach { it.spatializer.speedScale = clamped }
     }
@@ -661,6 +663,15 @@ class MusicPlayer @Inject constructor(
         val clamped = intensity.coerceIn(0f, 1f)
         spatialIntensity = clamped
         audioSinks.forEach { it.spatializer.intensity = clamped }
+    }
+
+    /** Room / Hall reverb depth (0 dry .. 1 lush hall) for 8D / 16D. */
+    @Volatile private var spatialRoomSpace: Float = 0.65f
+
+    fun setSpatialRoomSpace(space: Float) {
+        val clamped = space.coerceIn(0f, 1f)
+        spatialRoomSpace = clamped
+        audioSinks.forEach { it.spatializer.roomSpace = clamped }
     }
 
     fun updateMusicHapticsConfig(newConfig: com.lastwave.app.playback.haptics.MusicHapticsConfig) {
@@ -1863,6 +1874,7 @@ class MusicPlayer @Inject constructor(
                     createdSink.spatializer.path = spatialPath
                     createdSink.spatializer.speedScale = spatialSpeed
                     createdSink.spatializer.intensity = spatialIntensity
+                    createdSink.spatializer.roomSpace = spatialRoomSpace
                     runCatching {
                         routedDacDeviceId?.let { id -> findOutputDevice(id)?.let(createdSink::setPreferredDevice) }
                     }

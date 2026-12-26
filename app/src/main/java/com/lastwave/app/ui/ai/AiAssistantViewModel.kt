@@ -7,6 +7,7 @@ import com.lastwave.app.data.ai.AiPlaylistSuggestion
 import com.lastwave.app.data.local.AiPreferences
 import com.lastwave.app.data.local.AiSettings
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import com.lastwave.app.data.local.AiSession
 import com.lastwave.app.data.local.AiStoredMessage
 import javax.inject.Inject
@@ -53,9 +57,10 @@ class AiAssistantViewModel @Inject constructor(
 
     /** Id of the conversation new messages are appended to; null = fresh chat. */
     private var activeSessionId: String? = null
+    private val sessionsMutex = Mutex()
 
     /** Writes the current transcript into the active session and persists it. */
-    private fun persistChat() {
+    private suspend fun persistChat() {
         val msgs = _chat.value
         if (msgs.isEmpty()) return
         val id = activeSessionId
@@ -68,9 +73,11 @@ class AiAssistantViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis(),
             messages = stored,
         )
-        viewModelScope.launch {
-            val existing = aiPreferences.sessions.first().filterNot { it.id == id }
-            aiPreferences.saveSessions((listOf(session) + existing).take(30))
+        withContext(NonCancellable) {
+            sessionsMutex.withLock {
+                val existing = aiPreferences.sessions.first().filterNot { it.id == id }
+                aiPreferences.saveSessions((listOf(session) + existing).take(30))
+            }
         }
     }
 
@@ -93,8 +100,12 @@ class AiAssistantViewModel @Inject constructor(
 
     fun deleteSession(id: String) {
         viewModelScope.launch {
-            val next = aiPreferences.sessions.first().filterNot { it.id == id }
-            aiPreferences.saveSessions(next)
+            withContext(NonCancellable) {
+                sessionsMutex.withLock {
+                    val next = aiPreferences.sessions.first().filterNot { it.id == id }
+                    aiPreferences.saveSessions(next)
+                }
+            }
             if (activeSessionId == id) {
                 activeSessionId = null
                 _chat.value = emptyList()
@@ -123,28 +134,31 @@ class AiAssistantViewModel @Inject constructor(
         append(AiChatMessage(fromUser = true, text = request))
         _busy.value = true
         viewModelScope.launch {
-            aiAssistantRepository.suggestPlaylist(request).fold(
-                onSuccess = {
-                    append(
-                        AiChatMessage(
-                            fromUser = false,
-                            text = it.note.ifBlank { "Here's a playlist for that." },
-                            playlist = it,
-                        ),
-                    )
-                },
-                onFailure = {
-                    append(
-                        AiChatMessage(
-                            fromUser = false,
-                            text = it.message ?: "Something went wrong",
-                            isError = true,
-                        ),
-                    )
-                },
-            )
-            persistChat()
-            _busy.value = false
+            try {
+                aiAssistantRepository.suggestPlaylist(request).fold(
+                    onSuccess = {
+                        append(
+                            AiChatMessage(
+                                fromUser = false,
+                                text = it.note.ifBlank { "Here's a playlist for that." },
+                                playlist = it,
+                            ),
+                        )
+                    },
+                    onFailure = {
+                        append(
+                            AiChatMessage(
+                                fromUser = false,
+                                text = it.message ?: "Something went wrong",
+                                isError = true,
+                            ),
+                        )
+                    },
+                )
+                persistChat()
+            } finally {
+                _busy.value = false
+            }
         }
     }
 
@@ -153,20 +167,23 @@ class AiAssistantViewModel @Inject constructor(
         append(AiChatMessage(fromUser = true, text = "Why did songs skip?"))
         _busy.value = true
         viewModelScope.launch {
-            aiAssistantRepository.diagnosePlayback().fold(
-                onSuccess = { append(AiChatMessage(fromUser = false, text = it)) },
-                onFailure = {
-                    append(
-                        AiChatMessage(
-                            fromUser = false,
-                            text = it.message ?: "Something went wrong",
-                            isError = true,
-                        ),
-                    )
-                },
-            )
-            persistChat()
-            _busy.value = false
+            try {
+                aiAssistantRepository.diagnosePlayback().fold(
+                    onSuccess = { append(AiChatMessage(fromUser = false, text = it)) },
+                    onFailure = {
+                        append(
+                            AiChatMessage(
+                                fromUser = false,
+                                text = it.message ?: "Something went wrong",
+                                isError = true,
+                            ),
+                        )
+                    },
+                )
+                persistChat()
+            } finally {
+                _busy.value = false
+            }
         }
     }
 
@@ -175,20 +192,23 @@ class AiAssistantViewModel @Inject constructor(
         append(AiChatMessage(fromUser = true, text = prompt))
         _busy.value = true
         viewModelScope.launch {
-            aiAssistantRepository.ask(prompt).fold(
-                onSuccess = { append(AiChatMessage(fromUser = false, text = it)) },
-                onFailure = {
-                    append(
-                        AiChatMessage(
-                            fromUser = false,
-                            text = it.message ?: "Something went wrong",
-                            isError = true,
-                        ),
-                    )
-                },
-            )
-            persistChat()
-            _busy.value = false
+            try {
+                aiAssistantRepository.ask(prompt).fold(
+                    onSuccess = { append(AiChatMessage(fromUser = false, text = it)) },
+                    onFailure = {
+                        append(
+                            AiChatMessage(
+                                fromUser = false,
+                                text = it.message ?: "Something went wrong",
+                                isError = true,
+                            ),
+                        )
+                    },
+                )
+                persistChat()
+            } finally {
+                _busy.value = false
+            }
         }
     }
 
@@ -196,22 +216,27 @@ class AiAssistantViewModel @Inject constructor(
         if (_busy.value) return
         _busy.value = true
         viewModelScope.launch {
-            aiAssistantRepository.saveSuggestedPlaylist(suggestion).fold(
-                onSuccess = {
-                    append(AiChatMessage(fromUser = false, text = "Saved \"${suggestion.name}\" to your playlists."))
-                },
-                onFailure = {
-                    append(
-                        AiChatMessage(
-                            fromUser = false,
-                            text = it.message ?: "Could not save the playlist",
-                            isError = true,
-                        ),
+            try {
+                withContext(NonCancellable) {
+                    aiAssistantRepository.saveSuggestedPlaylist(suggestion).fold(
+                        onSuccess = {
+                            append(AiChatMessage(fromUser = false, text = "Saved \"${suggestion.name}\" to your playlists."))
+                        },
+                        onFailure = {
+                            append(
+                                AiChatMessage(
+                                    fromUser = false,
+                                    text = it.message ?: "Could not save the playlist",
+                                    isError = true,
+                                ),
+                            )
+                        },
                     )
-                },
-            )
-            persistChat()
-            _busy.value = false
+                    persistChat()
+                }
+            } finally {
+                _busy.value = false
+            }
         }
     }
 }

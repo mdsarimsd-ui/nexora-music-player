@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -149,6 +151,7 @@ class ModuleManager @Inject constructor(
             writeRegistry(readRegistry().modules.filterNot { it.manifest.id == manifest.id } + entry)
             ModuleInstallResult.Installed(entry)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             ModuleInstallResult.Rejected("Install failed: ${e.message?.take(120)}")
         } finally {
             runCatching { tmp.delete() }

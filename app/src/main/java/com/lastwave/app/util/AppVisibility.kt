@@ -3,6 +3,7 @@ package com.lastwave.app.util
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -18,22 +19,38 @@ import java.util.concurrent.atomic.AtomicInteger
 object AppVisibility {
     private val startedActivities = AtomicInteger(0)
     private val installed = AtomicBoolean(false)
+    private val visibleListeners = CopyOnWriteArraySet<() -> Unit>()
 
     /** True while at least one activity is started (visible to the user). */
     val isVisible: Boolean
         get() = startedActivities.get() > 0
 
-    /** Notified whenever the app's UI becomes visible or fully hidden. */
-    @Volatile
-    var visibleListener: (() -> Unit)? = null
+    /** Registers a callback invoked whenever the app's UI becomes visible or fully hidden. */
+    fun addVisibleListener(listener: () -> Unit) {
+        visibleListeners.add(listener)
+    }
 
-    fun install(application: Application) {
-        if (!installed.compareAndSet(false, true)) return
-        application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+    /** Unregisters a previously registered visibility callback. */
+    fun removeVisibleListener(listener: () -> Unit) {
+        visibleListeners.remove(listener)
+    }
+
+    private fun notifyListeners() {
+        visibleListeners.forEach { it() }
+    }
+
+    internal fun resetForTests() {
+        startedActivities.set(0)
+        installed.set(false)
+        visibleListeners.clear()
+    }
+
+    internal fun createCallbacks(application: Application): Application.ActivityLifecycleCallbacks =
+        object : Application.ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 startedActivities.incrementAndGet()
                 com.lastwave.app.diagnostics.SessionMarker.noteActivity(application, uiVisible = true)
-                visibleListener?.invoke()
+                notifyListeners()
             }
 
             override fun onActivityStopped(activity: Activity) {
@@ -42,7 +59,7 @@ object AppVisibility {
                 if (left == 0) {
                     com.lastwave.app.diagnostics.SessionMarker.noteActivity(application, uiVisible = false)
                 }
-                visibleListener?.invoke()
+                notifyListeners()
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
@@ -50,6 +67,10 @@ object AppVisibility {
             override fun onActivityPaused(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
-        })
+        }
+
+    fun install(application: Application) {
+        if (!installed.compareAndSet(false, true)) return
+        application.registerActivityLifecycleCallbacks(createCallbacks(application))
     }
 }

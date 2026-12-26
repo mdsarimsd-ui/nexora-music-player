@@ -175,6 +175,8 @@ data class MiscSettings(
     val clarityPreset: Int = 0,
     /** When true, the clarity chain bypasses on multichannel/spatial sources. */
     val clarityAtmosBypass: Boolean = false,
+    /** Bauer BS2B headphone crossfeed (700 Hz / 4.5 dB) for natural stereo imaging on headphones. */
+    val isHeadphoneCrossfeedEnabled: Boolean = false,
     /** When true, completely bypasses DSP, EQ, tone effects, and software volume ducking for bit-exact audio. */
     val isBitPerfectEnabled: Boolean = false,
     /** System audio-effects mode (Settings -> Experimental). Off by default:
@@ -464,6 +466,7 @@ class SettingsPreferences @Inject constructor(
         val MUSIC_ENHANCER = booleanPreferencesKey("lw_music_enhancer")
         val CLARITY_PRESET = intPreferencesKey("lw_clarity_preset")
         val CLARITY_ATMOS_BYPASS = booleanPreferencesKey("lw_clarity_atmos_bypass")
+        val HEADPHONE_CROSSFEED_ENABLED = booleanPreferencesKey("lw_headphone_crossfeed_enabled")
         val BIT_PERFECT_ENABLED = booleanPreferencesKey("lw_bit_perfect_enabled")
         val WORD_BY_WORD_LYRICS = booleanPreferencesKey("lw_word_by_word_lyrics")
         val LYRICS_PROVIDER = stringPreferencesKey("lw_lyrics_provider")
@@ -586,9 +589,9 @@ class SettingsPreferences @Inject constructor(
                 musicVideoEnabled = p.readSafely(Keys.MUSIC_VIDEO_ENABLED) ?: true,
                 showAutoEqInVolumePanel = p.readSafely(Keys.SHOW_AUTO_EQ_IN_VOLUME_PANEL) ?: true,
                 isStudioMasterClarityEnabled = p.readSafely(Keys.MUSIC_ENHANCER) ?: true,
-                // Clarity is a single on/off again: always the Reference curve, never bypassed on spatial.
-                clarityPreset = 0,
-                clarityAtmosBypass = false,
+                clarityPreset = (p.readSafely(Keys.CLARITY_PRESET) ?: 0).coerceIn(0, 3),
+                clarityAtmosBypass = p.readSafely(Keys.CLARITY_ATMOS_BYPASS) ?: false,
+                isHeadphoneCrossfeedEnabled = p.readSafely(Keys.HEADPHONE_CROSSFEED_ENABLED) ?: false,
                 isBitPerfectEnabled = p.readSafely(Keys.BIT_PERFECT_ENABLED) ?: false,
                 wordByWordLyrics = p.readSafely(Keys.WORD_BY_WORD_LYRICS) ?: true,
                 lyricsProvider = LyricsProvider.fromId(p.readSafely(Keys.LYRICS_PROVIDER)),
@@ -1043,6 +1046,10 @@ class SettingsPreferences @Inject constructor(
 
     suspend fun setCrossfadeSeconds(seconds: Int) {
         dataStore.edit { it[Keys.CROSSFADE_SECONDS] = seconds.coerceIn(1, 12) }
+    }
+
+    suspend fun setHeadphoneCrossfeedEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.HEADPHONE_CROSSFEED_ENABLED] = enabled }
     }
 
     suspend fun setLyricsStyle(style: LyricsStyle) {

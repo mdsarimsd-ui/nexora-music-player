@@ -267,6 +267,33 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.DarkMode
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import com.lastwave.app.data.scrobbler.ExtraService
+import com.lastwave.app.data.local.SeekbarStyle
+import com.lastwave.app.data.local.CELLULAR_QUALITY_AUTO
+import com.lastwave.app.ui.ai.AiAssistantSheet
+import com.lastwave.app.ui.ai.AiEntryBus
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.QueuePlayNext
+import androidx.compose.material.icons.filled.StayCurrentPortrait
+import androidx.compose.material.icons.filled.Downloading
+import androidx.compose.material.icons.filled.VolumeDown
+import androidx.compose.material.icons.filled.SurroundSound
+import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Block
+import com.lastwave.app.ui.common.GlassHeaderLayout
 
 
 
@@ -898,4 +925,489 @@ internal fun ClarityPresetDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_done)) }
         },
     )
+}
+
+internal fun androidx.compose.foundation.lazy.LazyListScope.settingsAudioTabContent(
+    viewModel: SettingsViewModel,
+    context: android.content.Context,
+    misc: com.lastwave.app.data.local.MiscSettings,
+    eq: EqualizerSettings,
+    loudness: com.lastwave.app.playback.LoudnessSettings,
+    usbExclusiveEnabled: Boolean,
+    internalDirectEnabled: Boolean,
+    internalDirectAvailability: com.lastwave.app.playback.InternalDirectAvailability,
+    forceSoftwareVolume: Boolean,
+    highlightedSettingId: String?,
+    onOpenQualityDialog: (editingCellular: Boolean) -> Unit,
+    onOpenDownloadQualityDialog: () -> Unit,
+    onOpenLoudnessDialog: () -> Unit,
+    onOpenEqSheet: () -> Unit,
+    onOpenAutoEq: () -> Unit,
+    onOpenHiResStartDialog: () -> Unit,
+    onOpenClarityPresetDialog: () -> Unit,
+) {
+                        item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel(stringResource(R.string.settings_section_audio))
+                    val wifiQualitySubtitle = streamingQualityLabel(misc.wifiStreamingQuality)
+                    val cellularQualitySubtitle = streamingQualityLabel(misc.cellularStreamingQuality)
+                    val downloadQualitySubtitle = when (misc.downloadQuality) {
+                        28 -> "Dolby Atmos (Spatial Immersive Audio)"
+                        27 -> "Hi-Res (24-bit / 192 kHz FLAC)"
+                        7 -> "Hi-Res (24-bit / 96 kHz FLAC)"
+                        6 -> "CD Lossless (16-bit / 44.1 kHz FLAC)"
+                        5 -> "Standard (320 kbps MP3)"
+                        4 -> "Data Saver (96 kbps HE-AAC)"
+                        -1 -> "YouTube Music (AAC / Opus)"
+                        else -> "Hi-Res (24-bit / 192 kHz FLAC)"
+                    }
+
+                    val isIgnored = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+                    val audioRows = buildList<@Composable (GroupPosition) -> Unit> {
+                        add { position ->
+                            SettingsActionCard(
+                                icon = Icons.Filled.Wifi,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = "Wi-Fi streaming quality",
+                                subtitle = wifiQualitySubtitle,
+                                onClick = {
+                                    onOpenQualityDialog(false)
+                                },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.streaming_quality" || highlightedSettingId == "audio.wifi_streaming_quality"),
+                            )
+                        }
+                        add { position ->
+                            SettingsActionCard(
+                                icon = Icons.Filled.SignalCellularAlt,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = "Cellular streaming quality",
+                                subtitle = cellularQualitySubtitle,
+                                onClick = {
+                                    onOpenQualityDialog(true)
+                                },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.cellular_streaming_quality"),
+                            )
+                        }
+                        add { position ->
+                            SettingsActionCard(
+                                icon = Icons.Filled.CloudDownload,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_download_quality),
+                                subtitle = "$downloadQualitySubtitle \u2022 Lossless & YouTube",
+                                onClick = { onOpenDownloadQualityDialog() },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.download_quality"),
+                            )
+                        }
+                        add { position ->
+                            SettingsActionCard(
+                                icon = Icons.Filled.HighQuality,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = "Playback start",
+                                subtitle = misc.hiResStart.title,
+                                onClick = { onOpenHiResStartDialog() },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.auto_upgrade_hi_res"),
+                            )
+                        }
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = Icons.Filled.Tune,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_bit_perfect),
+                                subtitle = if (misc.isBitPerfectEnabled) {
+                                    stringResource(R.string.settings_bit_perfect_on_detail)
+                                } else {
+                                    stringResource(R.string.settings_bit_perfect_off_detail)
+                                },
+                                checked = misc.isBitPerfectEnabled,
+                                onCheckedChange = viewModel::setBitPerfectEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.bit_perfect"),
+                            )
+                        }
+                        val hfSettings by viewModel.autoMixSettings.collectAsStateWithLifecycle()
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = QualityGlyphs.AutoMix,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = "AutoMix",
+                                subtitle = if (hfSettings.autoMixEnabled) {
+                                    if (hfSettings.durationMode == com.lastwave.app.playback.automix.api.TransitionDurationMode.AUTO) {
+                                        "Active \u2022 Phrase-matched transition (Auto)"
+                                    } else {
+                                        "Active \u2022 Custom DJ blend (${hfSettings.targetDurationSeconds}s)"
+                                    }
+                                } else {
+                                    "Beat-matched mixes when the songs allow, clean fades when not"
+                                },
+                                checked = hfSettings.autoMixEnabled,
+                                onCheckedChange = viewModel::setAutoMixEnabled,
+                                position = position,
+                            )
+                        }
+                        if (hfSettings.autoMixEnabled) {
+                            add { position ->
+                                AutoMixControlsCard(
+                                    settings = hfSettings,
+                                    onDurationModeChange = viewModel::setAutoMixDurationMode,
+                                    onSecondsChange = viewModel::setAutoMixTargetSeconds,
+                                    onSpectralSweepsChange = viewModel::setAutoMixSpectralSweeps,
+                                    position = position,
+                                )
+                            }
+                        }
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = QualityGlyphs.MusicHaptics,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = "Music Haptics",
+                                subtitle = if (misc.musicHapticsEnabled) {
+                                    "Physical rhythm synchronization via phone's haptic motor (Active)"
+                                } else {
+                                    "Physical rhythm synchronization via phone's haptic motor"
+                                },
+                                checked = misc.musicHapticsEnabled,
+                                onCheckedChange = viewModel::setMusicHapticsEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.music_haptics"),
+                            )
+                        }
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = Icons.Filled.QueuePlayNext,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = "Autoplay similar songs",
+                                subtitle = if (misc.autoplaySimilarEnabled) {
+                                    "When the queue ends, keep playing similar songs"
+                                } else {
+                                    "Stop when the queue ends; nothing is added automatically"
+                                } ,
+                                checked = misc.autoplaySimilarEnabled,
+                                onCheckedChange = viewModel::setAutoplaySimilarEnabled,
+                                position = position,
+                            )
+                        }
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = QualityGlyphs.Crossfade,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_crossfade),
+                                subtitle = if (misc.crossfadeEnabled && misc.isBitPerfectEnabled) {
+                                    "Paused while Bit-Perfect is enabled"
+                                } else if (misc.crossfadeEnabled) {
+                                    "Smooth transition between tracks \u2022 ${misc.crossfadeSeconds} sec"
+                                } else {
+                                    "Blend the end of a track into the next one"
+                                },
+                                checked = misc.crossfadeEnabled,
+                                onCheckedChange = viewModel::setCrossfadeEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.crossfade"),
+                            )
+                        }
+                        if (misc.crossfadeEnabled) {
+                            add { position ->
+                                CrossfadeDurationRow(
+                                    seconds = misc.crossfadeSeconds,
+                                    onSecondsChange = viewModel::setCrossfadeSeconds,
+                                    position = position,
+                                    isHighlighted = (highlightedSettingId == "audio.crossfade_duration"),
+                                )
+                            }
+                        }
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = Icons.Filled.StayCurrentPortrait,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_keep_lyrics_screen_awake),
+                                subtitle = stringResource(R.string.settings_keep_lyrics_screen_awake_desc),
+                                checked = misc.keepLyricsScreenAwake,
+                                onCheckedChange = viewModel::setKeepLyricsScreenAwake,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.keep_lyrics_screen_awake"),
+                            )
+                        }
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = Icons.Filled.StopCircle,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_stop_on_recents),
+                                subtitle = if (misc.stopPlaybackOnTaskRemoved) {
+                                    stringResource(R.string.settings_stop_on_recents_on)
+                                } else {
+                                    stringResource(R.string.settings_stop_on_recents_off)
+                                },
+                                checked = misc.stopPlaybackOnTaskRemoved,
+                                onCheckedChange = viewModel::setStopPlaybackOnTaskRemoved,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.stop_on_recents"),
+                            )
+                        }
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = Icons.AutoMirrored.Rounded.VolumeOff,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_pause_on_zero_volume),
+                                subtitle = stringResource(R.string.settings_pause_on_zero_volume_desc),
+                                checked = misc.pauseOnZeroVolume,
+                                onCheckedChange = viewModel::setPauseOnZeroVolume,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.pause_on_zero_volume"),
+                            )
+                        }
+                        add { position ->
+                            SettingsToggleCard(
+                                icon = Icons.Filled.Downloading,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_download_lyrics),
+                                subtitle = if (misc.downloadLyrics) {
+                                    "Save .lrc companion files & embed lyrics in downloads"
+                                } else {
+                                    "Do not fetch or save lyrics when downloading"
+                                },
+                                checked = misc.downloadLyrics,
+                                onCheckedChange = viewModel::setDownloadLyrics,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.download_lyrics"),
+                            )
+                        }
+                        if (!isIgnored) {
+                            add { position ->
+                                SettingsActionCard(
+                                    icon = Icons.Filled.Bolt,
+                                    iconContainer = MaterialTheme.colorScheme.errorContainer,
+                                    iconTint = MaterialTheme.colorScheme.onErrorContainer,
+                                    title = stringResource(R.string.settings_battery_title),
+                                    subtitle = stringResource(R.string.set_battery_restricted),
+                                    onClick = { BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context) },
+                                    position = position,
+                                    isHighlighted = (highlightedSettingId == "audio.battery_optimization"),
+                                )
+                            }
+                        }
+                    }
+                    SettingsGroup(rowCount = audioRows.size) { index, position ->
+                        audioRows[index](position)
+                    }
+                }
+            }
+
+                        item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel("Output & Loudness")
+                    val loudnessSubtitle = when (loudness.mode) {
+                        LoudnessMode.TRACK -> "Track \u2022 Match every track to -14 LUFS"
+                        LoudnessMode.ALBUM -> "Album \u2022 Keep intentional album dynamics"
+                        else -> "Off \u2022 Play tagged tracks at original level"
+                    }
+                    SettingsGroup(rowCount = 12) { index, position ->
+                        when (index) {
+                            0 -> SettingsToggleCard(
+                                icon = Icons.Filled.Usb,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.set_usb_title),
+                                subtitle = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+                                    stringResource(R.string.set_usb_old)
+                                } else if (usbExclusiveEnabled || misc.isBitPerfectEnabled) {
+                                    stringResource(R.string.set_usb_on)
+                                } else {
+                                    stringResource(R.string.set_usb_off)
+                                },
+                                checked = usbExclusiveEnabled,
+                                onCheckedChange = viewModel::setUsbExclusiveEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.usb_exclusive"),
+                            )
+                            1 -> {
+                                // Probe what this output accepts only once the row is on screen.
+                                LaunchedEffect(Unit) { viewModel.refreshInternalDirectAvailability() }
+                                SettingsToggleCard(
+                                icon = Icons.Filled.SpeakerPhone,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_internal_direct),
+                                subtitle = when {
+                                    !internalDirectEnabled -> stringResource(R.string.settings_internal_direct_off)
+                                    internalDirectAvailability.available ->
+                                        stringResource(R.string.settings_internal_direct_on)
+                                    else -> stringResource(
+                                        R.string.settings_internal_direct_inactive,
+                                        stringResource(com.lastwave.app.playback.internalFailureDetail(internalDirectAvailability.reason)),
+                                    )
+                                },
+                                checked = internalDirectEnabled,
+                                // Greyed out only when this device can never bypass the mixer.
+                                // A route- or format-specific refusal must not lock the toggle:
+                                // turning it off used to grey it out until the app restarted.
+                                enabled = internalDirectEnabled || internalDirectAvailability.canEnable,
+                                onCheckedChange = viewModel::setInternalDirectEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.internal_direct"),
+                            )
+                            }
+                            2 -> SettingsToggleCard(
+                                icon = Icons.Filled.VolumeDown,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_force_sw_volume),
+                                subtitle = if (forceSoftwareVolume) {
+                                    stringResource(R.string.settings_force_sw_volume_on)
+                                } else {
+                                    stringResource(R.string.settings_force_sw_volume_off)
+                                },
+                                checked = forceSoftwareVolume,
+                                onCheckedChange = viewModel::setForceSoftwareVolume,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.force_software_volume"),
+                            )
+                            3 -> SettingsActionCard(
+                                icon = Icons.Filled.VolumeUp,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.set_loud_title),
+                                subtitle = loudnessSubtitle,
+                                onClick = { onOpenLoudnessDialog() },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.loudness_normalization"),
+                            )
+                            4 -> SettingsActionCard(
+                                icon = Icons.Filled.GraphicEq,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_equalizer),
+                                subtitle = if (misc.isBitPerfectEnabled && eq.enabled) {
+                                    stringResource(R.string.set_eq_on_preset, eq.presetName)
+                                } else if (eq.enabled) {
+                                    stringResource(R.string.set_eq_on_band, eq.presetName)
+                                } else {
+                                    "Shape your sound across 15 frequencies"
+                                },
+                                onClick = { onOpenEqSheet() },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.equalizer"),
+                            )
+                            5 -> SettingsToggleCard(
+                                icon = Icons.Filled.SurroundSound,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.set_sys_fx_title),
+                                subtitle = if (misc.systemEffectsMode) {
+                                    stringResource(R.string.set_sys_fx_on)
+                                } else {
+                                    stringResource(R.string.set_sys_fx_off)
+                                },
+                                checked = misc.systemEffectsMode,
+                                onCheckedChange = viewModel::setSystemEffectsMode,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.system_audio_effects"),
+                            )
+                            6 -> SettingsToggleCard(
+                                icon = Icons.Filled.Waves,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_studio_clarity),
+                                subtitle = if (misc.isStudioMasterClarityEnabled) {
+                                    stringResource(R.string.settings_studio_clarity_on)
+                                } else {
+                                    stringResource(R.string.settings_studio_clarity_off)
+                                },
+                                checked = misc.isStudioMasterClarityEnabled,
+                                onCheckedChange = viewModel::setStudioMasterClarity,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.studio_clarity"),
+                            )
+                            7 -> SettingsActionCard(
+                                icon = Icons.Filled.Tune,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_clarity_preset),
+                                subtitle = if (misc.isStudioMasterClarityEnabled && !misc.isBitPerfectEnabled) {
+                                    val activePreset = ClarityPresets.fromIndex(misc.clarityPreset)
+                                    "${clarityPresetName(activePreset)} \u2022 ${clarityPresetDescription(activePreset)}"
+                                } else {
+                                    stringResource(R.string.settings_studio_clarity_off)
+                                },
+                                onClick = { onOpenClarityPresetDialog() },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.clarity_preset"),
+                            )
+                            8 -> SettingsToggleCard(
+                                icon = Icons.Filled.SurroundSound,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.set_clarity_bypass),
+                                subtitle = stringResource(R.string.settings_clarity_bypass_sub),
+                                checked = misc.clarityAtmosBypass,
+                                onCheckedChange = viewModel::setClarityAtmosBypass,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.clarity_atmos_bypass"),
+                            )
+                            9 -> SettingsToggleCard(
+                                icon = Icons.Filled.Headphones,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_headphone_crossfeed),
+                                subtitle = when {
+                                    misc.isBitPerfectEnabled -> stringResource(R.string.settings_headphone_crossfeed_bypassed)
+                                    misc.isHeadphoneCrossfeedEnabled -> stringResource(R.string.settings_headphone_crossfeed_on)
+                                    else -> stringResource(R.string.settings_headphone_crossfeed_off)
+                                },
+                                checked = misc.isHeadphoneCrossfeedEnabled,
+                                onCheckedChange = viewModel::setHeadphoneCrossfeedEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.headphone_crossfeed"),
+                            )
+                            10 -> SettingsActionCard(
+                                icon = Icons.Filled.Headphones,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.autoeq_title),
+                                subtitle = com.lastwave.app.ui.settings.autoeq.autoEqSummary(),
+                                onClick = { onOpenAutoEq() },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.autoeq"),
+                            )
+                            11 -> SettingsToggleCard(
+                                icon = Icons.Filled.LinearScale,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = "Show Auto EQ in volume panel",
+                                subtitle = "Show AutoEQ and Parametric EQ shortcut in Now Playing audio controls sheet",
+                                checked = misc.showAutoEqInVolumePanel,
+                                onCheckedChange = viewModel::setShowAutoEqInVolumePanel,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.show_autoeq_in_volume_panel"),
+                            )
+                        }
+                    }
+                }
+            }
+}
+
+internal fun streamingQualityLabel(quality: Int): String = when (quality) {
+    CELLULAR_QUALITY_AUTO -> "Auto"
+    28 -> "Dolby Atmos"
+    27, 7 -> "Hi-Res Lossless"
+    6 -> "CD Lossless"
+    5 -> "Standard (320 kbps)"
+    4 -> "Data Saver"
+    -1 -> "YouTube Music"
+    else -> "Hi-Res Lossless"
 }

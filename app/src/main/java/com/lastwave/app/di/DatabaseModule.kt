@@ -20,19 +20,33 @@ import javax.inject.Singleton
 @InstallIn(SingletonComponent::class)
 object DatabaseModule {
 
-    private val migration4To5 = object : Migration(4, 5) {
+    internal fun allMigrations(): Array<Migration> = arrayOf(
+        migration4To5,
+        migration5To6,
+        migration6To7,
+        migration7To8,
+        migration8To9,
+        migration9To10,
+        migration10To11,
+        migration11To12,
+        migration12To13,
+        migration13To14,
+        migration14To15,
+    )
+
+    internal val migration4To5 = object : Migration(4, 5) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL("ALTER TABLE saved_playlists ADD COLUMN customCoverUri TEXT")
         }
     }
 
-    private val migration5To6 = object : Migration(5, 6) {
+    internal val migration5To6 = object : Migration(5, 6) {
         // Completion no longer exists. This step stays only so databases on
         // v5 still have a continuous, data-preserving path to the latest DB.
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) = Unit
     }
 
-    private val migration6To7 = object : Migration(6, 7) {
+    internal val migration6To7 = object : Migration(6, 7) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
                 "ALTER TABLE saved_playlists ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0",
@@ -42,7 +56,7 @@ object DatabaseModule {
 
     /** Removes the old automatic Discovery history and starts a clean,
      * explicit-only "Don't recommend again" exclusion list. */
-    private val migration8To9 = object : Migration(8, 9) {
+    internal val migration8To9 = object : Migration(8, 9) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL("DROP TABLE IF EXISTS seen_tracks")
             database.execSQL(
@@ -82,7 +96,7 @@ object DatabaseModule {
     }
 
     /** Adds display metadata so exclusions can be managed individually. */
-    private val migration9To10 = object : Migration(9, 10) {
+    internal val migration9To10 = object : Migration(9, 10) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
                 "ALTER TABLE recommendation_exclusions ADD COLUMN trackName TEXT NOT NULL DEFAULT ''",
@@ -93,7 +107,7 @@ object DatabaseModule {
         }
     }
 
-    private val migration7To8 = object : Migration(7, 8) {
+    internal val migration7To8 = object : Migration(7, 8) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
                 """CREATE TABLE IF NOT EXISTS downloaded_tracks (
@@ -228,21 +242,21 @@ object DatabaseModule {
         }
     }
 
-    private val migration10To11 = object : Migration(10, 11) {
+    internal val migration10To11 = object : Migration(10, 11) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             migrateDownloadedTracksToLosslessAndUniqueKey(database)
             verifyAndRepairSavedPlaylists(database)
         }
     }
 
-    private val migration11To12 = object : Migration(11, 12) {
+    internal val migration11To12 = object : Migration(11, 12) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             migrateDownloadedTracksToLosslessAndUniqueKey(database)
             verifyAndRepairSavedPlaylists(database)
         }
     }
 
-    private val migration12To13 = object : Migration(12, 13) {
+    internal val migration12To13 = object : Migration(12, 13) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
                 """
@@ -262,7 +276,7 @@ object DatabaseModule {
         }
     }
 
-    private val migration13To14 = object : Migration(13, 14) {
+    internal val migration13To14 = object : Migration(13, 14) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
                 """
@@ -290,7 +304,7 @@ object DatabaseModule {
         }
     }
 
-    private val migration14To15 = object : Migration(14, 15) {
+    internal val migration14To15 = object : Migration(14, 15) {
         override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
             database.execSQL(
                 """

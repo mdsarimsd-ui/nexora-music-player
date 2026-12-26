@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Tâm trạng &amp; thể loại</string>
+    <string name="moods_open_all">Duyệt tất cả tâm trạng và thể loại</string>
+    <string name="moods_load_failed">Không thể tải trang này. Hãy thử lại.</string>
+    <string name="moods_empty">Hiện chưa có gì ở đây. Hãy thử lại sau.</string>
+    <string name="moods_retry">Thử lại</string>
+    <string name="moods_loading">Đang tải tâm trạng và thể loại</string>
+</resources>

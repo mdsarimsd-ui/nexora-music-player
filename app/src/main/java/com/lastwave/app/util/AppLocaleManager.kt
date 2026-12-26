@@ -99,6 +99,7 @@ class AppLocaleManager @Inject constructor(
     }
 
     private fun setFrameworkLocales(tag: String?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         try {
             val manager = appContext.getSystemService(LocaleManager::class.java) ?: return
             manager.applicationLocales =

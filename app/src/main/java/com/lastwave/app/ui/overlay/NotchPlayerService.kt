@@ -34,10 +34,50 @@ import android.view.WindowManager
 import android.view.animation.LinearInterpolator
 import com.lastwave.app.MainActivity
 import com.lastwave.app.widget.ActiveMediaSessionHolder
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
+
+internal data class NotchPlacement(
+    val offX: Int,
+    val offY: Int,
+    val baseY: Int,
+    val expandedY: Int,
+)
+
+internal object NotchLayoutMath {
+    /** Applies an incremental drag offset relative to the natural notch anchor. */
+    fun applyOffset(
+        natBaseY: Int,
+        natExpandedY: Int,
+        offX: Int,
+        offY: Int,
+        dx: Int,
+        dy: Int,
+        screenWidthPx: Int,
+    ): NotchPlacement {
+        val nextOffX = (offX + dx).coerceIn(-screenWidthPx / 2, screenWidthPx / 2)
+        val nextOffY = (offY + dy).coerceAtLeast(-natBaseY)
+        return NotchPlacement(
+            offX = nextOffX,
+            offY = nextOffY,
+            baseY = (natBaseY + nextOffY).coerceAtLeast(0),
+            expandedY = (natExpandedY + nextOffY).coerceAtLeast(0),
+        )
+    }
+
+    /** Right-cap play/pause hit threshold scaled by the pill's active scale factor. */
+    fun collapsedPlayPauseHitX(widthPx: Int, density: Float, scaleF: Float): Float =
+        widthPx - 30f * density * scaleF.coerceIn(0.6f, 1.6f)
+
+    /** Locale-stable m:ss formatter for overlay time labels. */
+    fun formatDuration(ms: Long): String {
+        val total = (ms / 1000).coerceAtLeast(0)
+        return String.format(Locale.US, "%d:%02d", total / 60, total % 60)
+    }
+}
 
 object NotchPlayerPrefs {
     private const val FILE = "notch_player_prefs"
@@ -119,6 +159,7 @@ class NotchPlayerService : Service() {
 
         /** Re-apply the saved size / position to a running pill live. */
         fun applyLayout(context: Context) {
+            if (!running) return
             val i = Intent(context, NotchPlayerService::class.java).setAction(ACTION_APPLY)
             runCatching { context.startService(i) }
         }
@@ -144,10 +185,14 @@ class NotchPlayerService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var baseY = 0
     private var expandedY = 0
+    private var natExpandedY = 0
     private var offX = 0
     private var offY = 0
     private var scalePct = 100
     private var natBaseY = 0
+    private val visibilityListener: () -> Unit = {
+        handler.post { syncVisibility() }
+    }
 
     private val callback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
@@ -171,9 +216,7 @@ class NotchPlayerService : Service() {
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         // The pill lives outside the app only: it hides while a Nexora
         // screen is on display and slides back in once the app is left.
-        com.lastwave.app.util.AppVisibility.visibleListener = {
-            handler.post { syncVisibility() }
-        }
+        com.lastwave.app.util.AppVisibility.addVisibleListener(visibilityListener)
         connect(0)
     }
 
@@ -226,10 +269,16 @@ class NotchPlayerService : Service() {
         // pill returns.
         view?.setAnimStyle(NotchPlayerPrefs.animStyle(this))
         if (params == null) {
+            val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
             params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                windowType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -237,9 +286,36 @@ class NotchPlayerService : Service() {
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
         }
+        view?.prepareForShow()
         layoutPill()
+    }
+
+    private fun cutoutBoundingRect(): Rect? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return runCatching {
+                wm?.currentWindowMetrics?.windowInsets?.displayCutout?.boundingRects?.firstOrNull()
+            }.getOrNull()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return runCatching {
+                @Suppress("DEPRECATION")
+                wm?.defaultDisplay?.cutout?.boundingRects?.firstOrNull()
+            }.getOrNull()
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return runCatching {
+                @Suppress("DEPRECATION")
+                view?.rootWindowInsets?.displayCutout?.boundingRects?.firstOrNull()
+            }.getOrNull()
+        }
+        return null
     }
 
     /**
@@ -254,20 +330,16 @@ class NotchPlayerService : Service() {
         var pillH = NotchPillView.collapsedHeightPx(density)
         var cutR = (13 * density).toInt()
         var expY = 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching {
-                val r = wm?.currentWindowMetrics?.windowInsets?.displayCutout?.boundingRects?.firstOrNull()
-                if (r != null && r.height() > 0) {
-                    pillH = maxOf(pillH, r.height() + (16 * density).toInt())
-                        .coerceAtMost((66 * density).toInt())
-                    // A touch lower and taller: the old 46dp pill sat half
-                    // inside the status-bar gesture row where HyperOS ate
-                    // every tap, and its buttons were too thin to hit.
-                    topY = (r.centerY() - pillH / 2 + (6 * density).toInt()).coerceAtLeast(0)
-                    cutR = maxOf(cutR, maxOf(r.width(), r.height()) / 2)
-                    expY = r.bottom + (8 * density).toInt()
-                }
-            }
+        val r = cutoutBoundingRect()
+        if (r != null && r.height() > 0) {
+            pillH = maxOf(pillH, r.height() + (16 * density).toInt())
+                .coerceAtMost((66 * density).toInt())
+            // A touch lower and taller: the old 46dp pill sat half
+            // inside the status-bar gesture row where HyperOS ate
+            // every tap, and its buttons were too thin to hit.
+            topY = (r.centerY() - pillH / 2 + (6 * density).toInt()).coerceAtLeast(0)
+            cutR = maxOf(cutR, maxOf(r.width(), r.height()) / 2)
+            expY = r.bottom + (8 * density).toInt()
         }
         if (expY == 0) expY = topY + pillH + (6 * density).toInt()
 
@@ -281,8 +353,20 @@ class NotchPlayerService : Service() {
         // radius itself never scales, the hole is a physical lens.
         val centre = (pillH - pillHs) / 2
         natBaseY = (topY + centre).coerceAtLeast(0)
-        baseY = (natBaseY + offY).coerceAtLeast(0)
-        expandedY = expY - centre + offY
+        natExpandedY = expY - centre
+        val placed = NotchLayoutMath.applyOffset(
+            natBaseY = natBaseY,
+            natExpandedY = natExpandedY,
+            offX = offX,
+            offY = offY,
+            dx = 0,
+            dy = 0,
+            screenWidthPx = resources.displayMetrics.widthPixels,
+        )
+        offX = placed.offX
+        offY = placed.offY
+        baseY = placed.baseY
+        expandedY = placed.expandedY
         val widthS = (minOf(
             (150 * density).toInt() + 2 * (cutR + (6 * density).toInt()),
             (resources.displayMetrics.widthPixels * 0.62f).toInt(),
@@ -306,12 +390,22 @@ class NotchPlayerService : Service() {
     /** Live drag from the pill: nudge the window, remembered on release. */
     private fun moveBy(dx: Int, dy: Int) {
         if (dx == 0 && dy == 0) return
-        val scrW = resources.displayMetrics.widthPixels
-        offX = (offX + dx).coerceIn(-scrW / 2, scrW / 2)
-        offY = (offY + dy).coerceAtLeast(-natBaseY)
+        val placed = NotchLayoutMath.applyOffset(
+            natBaseY = natBaseY,
+            natExpandedY = natExpandedY,
+            offX = offX,
+            offY = offY,
+            dx = dx,
+            dy = dy,
+            screenWidthPx = resources.displayMetrics.widthPixels,
+        )
+        offX = placed.offX
+        offY = placed.offY
+        baseY = placed.baseY
+        expandedY = placed.expandedY
         val p = params ?: return
         p.x = offX
-        p.y = (baseY + dy).coerceAtLeast(0)
+        p.y = baseY
         runCatching { wm?.updateViewLayout(view, p) }
     }
 
@@ -359,11 +453,12 @@ class NotchPlayerService : Service() {
 
     override fun onDestroy() {
         running = false
-        com.lastwave.app.util.AppVisibility.visibleListener = null
+        com.lastwave.app.util.AppVisibility.removeVisibleListener(visibilityListener)
         handler.removeCallbacksAndMessages(null)
         runCatching { controller?.unregisterCallback(callback) }
         controller = null
         removePill()
+        view?.releaseAnimators()
         view = null
         params = null
         super.onDestroy()
@@ -427,15 +522,11 @@ private class NotchPillView(
             marqueeX = if (playing) marqueeX + 1.05f * density else 0f
             invalidate()
         }
-        start()
     }
 
     private var expandAnim: ValueAnimator? = null
+    private var dismissAnim: ValueAnimator? = null
 
-    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.WHITE
-    }
     private val progRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = 0xE6C6F53F.toInt()
@@ -461,7 +552,35 @@ private class NotchPillView(
     private var marqueeX = 0f
     private var appearAnim: ValueAnimator? = null
 
-    init {
+    // Cached geometry and shaders rebuilt only when view dimensions or expansion change.
+    private val tempRect = RectF()
+    private val tempPath = android.graphics.Path()
+    private val clipShape = android.graphics.Path()
+    private val sheenMatrix = Matrix()
+    private var cachedW = -1f
+    private var cachedH = -1f
+    private var cachedExpanded = false
+    private var cachedArtDiscKey = -1f
+    private var sheenShader: LinearGradient? = null
+
+    fun releaseAnimators() {
+        uiHandler.removeCallbacks(longPressRun)
+        animator.cancel()
+        appearAnim?.cancel()
+        appearAnim = null
+        dismissAnim?.cancel()
+        dismissAnim = null
+        dismissing = false
+        expandAnim?.cancel()
+        expandAnim = null
+        pulseAnim?.cancel()
+        pulseAnim = null
+        pressAnim?.cancel()
+        pressAnim = null
+    }
+
+    private fun startAppearAnim() {
+        appearAnim?.cancel()
         appearAnim = ValueAnimator.ofFloat(0f, 1f).apply {
             // The island blooms out of the camera hole: it grows from a dot
             // at the centre with a gentle overshoot, like the system pill.
@@ -478,12 +597,21 @@ private class NotchPillView(
         }
     }
 
+    /** Resets dismissal state when the pill is shown again after a swipe-away. */
+    fun prepareForShow() {
+        dismissAnim?.cancel()
+        dismissAnim = null
+        dismissing = false
+        startAppearAnim()
+    }
+
     /** Swipe-away: slide the bar back up, then hand control to the service. */
     fun dismiss(onGone: () -> Unit) {
         if (dismissing) return
         dismissing = true
         appearAnim?.cancel()
-        ValueAnimator.ofFloat(appear, 0f).apply {
+        dismissAnim?.cancel()
+        dismissAnim = ValueAnimator.ofFloat(appear, 0f).apply {
             duration = 240
             addUpdateListener {
                 appear = it.animatedValue as Float
@@ -493,7 +621,17 @@ private class NotchPillView(
                 scaleY = sc
             }
             addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(a: android.animation.Animator) = onGone()
+                private var cancelled = false
+
+                override fun onAnimationCancel(a: android.animation.Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(a: android.animation.Animator) {
+                    dismissAnim = null
+                    dismissing = false
+                    if (!cancelled) onGone()
+                }
             })
             start()
         }
@@ -507,14 +645,12 @@ private class NotchPillView(
     private val sheen = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val shape = android.graphics.Path()
     private val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val disc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val note = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xCCFFFFFF.toInt()
         textSize = 12f * density
         textAlign = Paint.Align.CENTER
     }
-    private val bar = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val progress = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -568,7 +704,7 @@ private class NotchPillView(
         durationMs: Long,
         art: Bitmap?,
     ) {
-        val newTrack = title != this.title
+        val newTrack = title != this.title || artist != this.artist
         this.title = title
         this.artist = artist
         this.playing = playing
@@ -589,6 +725,7 @@ private class NotchPillView(
         }
         if (newTrack && sessionHidden) {
             sessionHidden = false
+            dismissing = false
         }
         if (newTrack) pulse()
         invalidate()
@@ -650,25 +787,11 @@ private class NotchPillView(
         return posBaseMs + dt.toLong()
     }
 
-    override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val r = (26f + 8f * expandT) * density
-        // Liquid-morph style: while the card opens or closes, the whole pill
-        // is revealed through a growing circle centred on the camera hole,
-        // so the island melts out of the lens instead of popping in.
-        val morph = animStyle == 3 && morphing
-        if (morph) {
-            val maxR = maxOf(w, expandedH.toFloat()) * 1.1f + 20f * density
-            val cr = camR + (maxR - camR) * expandT
-            canvas.save()
-            canvas.clipPath(android.graphics.Path().apply {
-                addCircle(w / 2f, h / 2f, cr, android.graphics.Path.Direction.CW)
-            })
-        }
-        // Collapsed island: near-black like the system media pill, so it
-        // reads as one solid capsule wrapping the camera. Expanded it keeps
-        // the liquid-glass frosted card with a moving sheen and hairline rim.
+    private fun ensureSurfaceShaders(w: Float, h: Float) {
+        if (w == cachedW && h == cachedH && expanded == cachedExpanded) return
+        cachedW = w
+        cachedH = h
+        cachedExpanded = expanded
         fill.shader = if (expanded) {
             LinearGradient(
                 0f, 0f, 0f, h,
@@ -696,16 +819,44 @@ private class NotchPillView(
             floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP,
         )
-        sheen.shader = LinearGradient(
-            w * (0.15f + 0.25f * sin(phase)), 0f, w * (0.55f + 0.25f * sin(phase)), h,
+        sheenShader = LinearGradient(
+            w * 0.15f, 0f, w * 0.55f, h,
             intArrayOf(0x2EFFFFFF, 0x00FFFFFF),
             null,
             Shader.TileMode.CLAMP,
         )
+        sheen.shader = sheenShader
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val r = (26f + 8f * expandT) * density
+        // Liquid-morph style: while the card opens or closes, the whole pill
+        // is revealed through a growing circle centred on the camera hole,
+        // so the island melts out of the lens instead of popping in.
+        val morph = animStyle == 3 && morphing
+        if (morph) {
+            val maxR = maxOf(w, expandedH.toFloat()) * 1.1f + 20f * density
+            val cr = camR + (maxR - camR) * expandT
+            tempPath.reset()
+            tempPath.addCircle(w / 2f, h / 2f, cr, android.graphics.Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(tempPath)
+        }
+        // Collapsed island: near-black like the system media pill, so it
+        // reads as one solid capsule wrapping the camera. Expanded it keeps
+        // the liquid-glass frosted card with a moving sheen and hairline rim.
+        ensureSurfaceShaders(w, h)
+        sheenShader?.let {
+            sheenMatrix.setTranslate(w * 0.25f * sin(phase), 0f)
+            it.setLocalMatrix(sheenMatrix)
+        }
+        tempRect.set(0f, 0f, w, h)
         shape.reset()
-        shape.addRoundRect(RectF(0f, 0f, w, h), r, r, android.graphics.Path.Direction.CW)
-        val clipShape = android.graphics.Path()
-        clipShape.addRoundRect(RectF(0f, 0f, w, h), r, r, android.graphics.Path.Direction.CW)
+        shape.addRoundRect(tempRect, r, r, android.graphics.Path.Direction.CW)
+        clipShape.reset()
+        clipShape.addRoundRect(tempRect, r, r, android.graphics.Path.Direction.CW)
         canvas.save()
         canvas.clipPath(clipShape)
         canvas.drawRect(0f, 0f, w, h, fill)
@@ -714,10 +865,8 @@ private class NotchPillView(
         canvas.drawPath(shape, rim)
         if (!expanded && pulseT > 0f) {
             halo.alpha = (0x55 * pulseT).toInt().coerceIn(0, 255)
-            canvas.drawRoundRect(
-                RectF(-2.5f * density, -2.5f * density, w + 2.5f * density, h + 2.5f * density),
-                r + 2.5f * density, r + 2.5f * density, halo,
-            )
+            tempRect.set(-2.5f * density, -2.5f * density, w + 2.5f * density, h + 2.5f * density)
+            canvas.drawRoundRect(tempRect, r + 2.5f * density, r + 2.5f * density, halo)
         }
         if (expanded) drawExpanded(canvas, w, h) else drawCollapsed(canvas, w, h)
         if (morph) canvas.restore()
@@ -782,10 +931,12 @@ private class NotchPillView(
         } else if (durationMs > 0) {
             track.color = 0x26FFFFFF
             val inset = 12f * density
-            canvas.drawRoundRect(RectF(inset, h - 2.4f * density, w - inset, h - 0.8f * density), 1f, 1f, track)
+            tempRect.set(inset, h - 2.4f * density, w - inset, h - 0.8f * density)
+            canvas.drawRoundRect(tempRect, 1f, 1f, track)
             val frac = (currentPosMs().toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
             progress.color = 0xE6C6F53F.toInt()
-            canvas.drawRoundRect(RectF(inset, h - 2.4f * density, inset + (w - 2 * inset) * frac, h - 0.8f * density), 1f, 1f, progress)
+            tempRect.set(inset, h - 2.4f * density, inset + (w - 2 * inset) * frac, h - 0.8f * density)
+            canvas.drawRoundRect(tempRect, 1f, 1f, progress)
         }
         // The pulse layer: beat bars and ring mode bloom on the beat, liquid
         // morph breathes slowly. Classic stays clean; its bars carry it.
@@ -814,58 +965,19 @@ private class NotchPillView(
             val bw = 3f * density * scaleF
             val gap = 2.6f * density * scaleF
             ppPaint.color = 0xF2FFFFFF.toInt()
-            canvas.drawRoundRect(
-                RectF(cx - bw - gap / 2f, cy - bh / 2f, cx - gap / 2f, cy + bh / 2f),
-                1.4f * density, 1.4f * density, ppPaint,
-            )
-            canvas.drawRoundRect(
-                RectF(cx + gap / 2f, cy - bh / 2f, cx + bw + gap / 2f, cy + bh / 2f),
-                1.4f * density, 1.4f * density, ppPaint,
-            )
+            tempRect.set(cx - bw - gap / 2f, cy - bh / 2f, cx - gap / 2f, cy + bh / 2f)
+            canvas.drawRoundRect(tempRect, 1.4f * density, 1.4f * density, ppPaint)
+            tempRect.set(cx + gap / 2f, cy - bh / 2f, cx + bw + gap / 2f, cy + bh / 2f)
+            canvas.drawRoundRect(tempRect, 1.4f * density, 1.4f * density, ppPaint)
         } else {
             ppPaint.color = 0xCCFFFFFF.toInt()
-            val tri = android.graphics.Path()
-            tri.moveTo(cx - 3.2f * density, cy - 5.2f * density)
-            tri.lineTo(cx + 4.9f * density, cy)
-            tri.lineTo(cx - 3.2f * density, cy + 5.2f * density)
-            tri.close()
-            canvas.drawPath(tri, ppPaint)
+            tempPath.reset()
+            tempPath.moveTo(cx - 3.2f * density, cy - 5.2f * density)
+            tempPath.lineTo(cx + 4.9f * density, cy)
+            tempPath.lineTo(cx - 3.2f * density, cy + 5.2f * density)
+            tempPath.close()
+            canvas.drawPath(tempPath, ppPaint)
         }
-    }
-
-    /** Five-bar waveform right of the camera; the bars dance while playing. */
-    private fun drawWave(canvas: Canvas, x: Float, w: Float, h: Float) {
-        val n = 5
-        val bw = 3.2f * density
-        val gap = ((w - n * bw) / (n - 1)).coerceAtLeast(1.5f * density)
-        val midY = h / 2f
-        for (i in 0 until n) {
-            val t = when {
-                !playing -> 0.26f
-                animStyle == 1 -> beatEnergy(i)
-                else -> 0.22f + 0.78f * abs(sin(phase * 3.0f + i * 0.85f))
-            }
-            val bh2 = h * 0.56f * t + 2f * density
-            wavePaint.alpha = if (playing) 0xFF else 0x8C
-            canvas.drawRoundRect(
-                RectF(x + i * (bw + gap), midY - bh2 / 2f, x + i * (bw + gap) + bw, midY + bh2 / 2f),
-                bw / 2f, bw / 2f, wavePaint,
-            )
-        }
-    }
-
-    /**
-     * Beat-bars mode: the bars ride a ~120 BPM pulse, each bar spiking on the
-     * beat and decaying until the next, with a per-bar pattern that keeps the
-     * dance organic. Runs on the tracked position, so it freezes with pause.
-     */
-    private fun beatEnergy(i: Int): Float {
-        val beatMs = 500L
-        val now = currentPosMs()
-        val inBeat = (now % beatMs).toFloat() / beatMs.toFloat()
-        val decay = Math.exp(-1.7 * inBeat).toFloat()
-        val seed = (((now / beatMs).toInt() * 31 + i * 17) % 100) / 100f
-        return (0.26f + 0.74f * decay * (0.55f + 0.45f * seed)).coerceIn(0.18f, 1f)
     }
 
     /**
@@ -886,7 +998,8 @@ private class NotchPillView(
         val flash = (if (strong) 0.15f else 0.07f) * Math.exp(-5.0 * inBeat).toFloat()
         if (flash > 0.012f) {
             flashPaint.alpha = (flash * 255f).toInt()
-            canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), corner, corner, flashPaint)
+            tempRect.set(0f, 0f, width.toFloat(), height.toFloat())
+            canvas.drawRoundRect(tempRect, corner, corner, flashPaint)
         }
     }
 
@@ -898,82 +1011,36 @@ private class NotchPillView(
         haloPaint.alpha = (0.34f * 255f).toInt()
         canvas.drawCircle(cx, cy, camR + (maxR - camR) * 0.55f * k, haloPaint)
         flashPaint.alpha = (0.05f * 255f).toInt()
-        canvas.drawRoundRect(RectF(0f, 0f, width.toFloat(), height.toFloat()), corner, corner, flashPaint)
-    }
-
-    private fun drawArt(canvas: Canvas, cx: Float, cy: Float, r: Float) {
-        if (artPaint.shader != null && art != null) {
-            canvas.drawCircle(cx, cy, r, artPaint)
-            canvas.drawCircle(cx, cy, r, ring)
-        } else {
-            disc.shader = RadialGradient(
-                cx - r / 3f, cy - r / 3f, r * 1.4f,
-                intArrayOf(0xFF7CE0A3.toInt(), 0xFF2B8A57.toInt(), 0xFF173A2B.toInt()),
-                floatArrayOf(0f, 0.62f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawCircle(cx, cy, r, disc)
-            canvas.drawText("\u266A", cx, cy + 4.4f * density, note)
-        }
+        tempRect.set(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.drawRoundRect(tempRect, corner, corner, flashPaint)
     }
 
     private fun drawArtRect(canvas: Canvas, x: Float, y: Float, s: Float) {
         val rad = 12f * density
-        val rr = RectF(x, y, x + s, y + s)
+        tempRect.set(x, y, x + s, y + s)
         if (artPaint.shader != null && art != null) {
-            val clip = android.graphics.Path()
-            clip.addRoundRect(rr, rad, rad, android.graphics.Path.Direction.CW)
+            tempPath.reset()
+            tempPath.addRoundRect(tempRect, rad, rad, android.graphics.Path.Direction.CW)
             canvas.save()
-            canvas.clipPath(clip)
-            canvas.drawRect(rr, artPaint)
+            canvas.clipPath(tempPath)
+            canvas.drawRect(tempRect, artPaint)
             canvas.restore()
         } else {
-            disc.shader = RadialGradient(
-                x + s / 3f, y + s / 3f, s * 0.9f,
-                intArrayOf(0xFF7CE0A3.toInt(), 0xFF2B8A57.toInt(), 0xFF173A2B.toInt()),
-                floatArrayOf(0f, 0.62f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRoundRect(rr, rad, rad, disc)
+            val key = x + y * 31f + s * 997f
+            if (cachedArtDiscKey != key) {
+                cachedArtDiscKey = key
+                disc.shader = RadialGradient(
+                    x + s / 3f, y + s / 3f, s * 0.9f,
+                    intArrayOf(0xFF7CE0A3.toInt(), 0xFF2B8A57.toInt(), 0xFF173A2B.toInt()),
+                    floatArrayOf(0f, 0.62f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRoundRect(tempRect, rad, rad, disc)
             canvas.drawText("\u266A", x + s / 2f, y + s / 2f + note.textSize / 3f, note)
         }
         ring.color = 0x4DFFFFFF
-        canvas.drawRoundRect(rr, rad, rad, ring)
-    }
-
-    private var iconBitmap: android.graphics.Bitmap? = null
-
-    private fun drawAppIcon(canvas: Canvas, x: Float, y: Float, s: Float) {
-        val rad = s * 0.32f
-        val rr = RectF(x, y, x + s, y + s)
-        if (iconPaint.shader == null && iconBitmap == null) {
-            try {
-                val dw = context.applicationInfo.loadIcon(context.packageManager)
-                val bmp = android.graphics.Bitmap.createBitmap(s.toInt().coerceAtLeast(1), s.toInt().coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
-                val c = android.graphics.Canvas(bmp)
-                dw.setBounds(0, 0, bmp.width, bmp.height)
-                dw.draw(c)
-                iconBitmap = bmp
-                iconPaint.shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            } catch (_: Exception) {
-            }
-        }
-        if (iconPaint.shader != null) {
-            val clip = android.graphics.Path()
-            clip.addRoundRect(rr, rad, rad, android.graphics.Path.Direction.CW)
-            canvas.save()
-            canvas.clipPath(clip)
-            canvas.drawRect(rr, iconPaint)
-            canvas.restore()
-        } else {
-            disc.shader = RadialGradient(
-                x + s / 3f, y + s / 3f, s * 0.9f,
-                intArrayOf(0xFF7CE0A3.toInt(), 0xFF2B8A57.toInt(), 0xFF173A2B.toInt()),
-                floatArrayOf(0f, 0.62f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRoundRect(rr, rad, rad, disc)
-        }
+        canvas.drawRoundRect(tempRect, rad, rad, ring)
     }
 
     private fun drawExpanded(canvas: Canvas, w: Float, h: Float) {
@@ -1006,17 +1073,16 @@ private class NotchPillView(
         val sx0 = pad + 6f * density
         val sx1 = w - pad - 6f * density
         track.color = 0x24FFFFFF
-        canvas.drawRoundRect(RectF(sx0, sy, sx1, sy + 4f * density), 2f * density, 2f * density, track)
+        tempRect.set(sx0, sy, sx1, sy + 4f * density)
+        canvas.drawRoundRect(tempRect, 2f * density, 2f * density, track)
         val frac = if (durationMs > 0) (currentPosMs().toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
         progress.color = 0xE6C6F53F.toInt()
-        canvas.drawRoundRect(
-            RectF(sx0, sy, sx0 + (sx1 - sx0) * frac, sy + 4f * density),
-            2f * density, 2f * density, progress,
-        )
+        tempRect.set(sx0, sy, sx0 + (sx1 - sx0) * frac, sy + 4f * density)
+        canvas.drawRoundRect(tempRect, 2f * density, 2f * density, progress)
         thumb.color = Color.WHITE
         canvas.drawCircle(sx0 + (sx1 - sx0) * frac, sy + 2f * density, 4.5f * density, thumb)
-        val cur = fmt(currentPosMs())
-        val tot = fmt(durationMs)
+        val cur = NotchLayoutMath.formatDuration(currentPosMs())
+        val tot = NotchLayoutMath.formatDuration(durationMs)
         canvas.drawText(cur, sx0, sy + 20f * density, timePaint)
         canvas.drawText(tot, sx1 - timePaint.measureText(tot), sy + 20f * density, timePaint)
         val by = h - 40f * density
@@ -1027,17 +1093,18 @@ private class NotchPillView(
         canvas.drawCircle(cxp, by, pr, glyph)
         glyph.color = Color.WHITE
         if (playing) {
-            val bw = 4f * density
             val bh2 = 16f * density
-            canvas.drawRoundRect(RectF(cxp - 5.4f * density, by - bh2 / 2, cxp - 1.4f * density, by + bh2 / 2), 1.8f * density, 1.8f * density, glyph)
-            canvas.drawRoundRect(RectF(cxp + 1.4f * density, by - bh2 / 2, cxp + 5.4f * density, by + bh2 / 2), 1.8f * density, 1.8f * density, glyph)
+            tempRect.set(cxp - 5.4f * density, by - bh2 / 2, cxp - 1.4f * density, by + bh2 / 2)
+            canvas.drawRoundRect(tempRect, 1.8f * density, 1.8f * density, glyph)
+            tempRect.set(cxp + 1.4f * density, by - bh2 / 2, cxp + 5.4f * density, by + bh2 / 2)
+            canvas.drawRoundRect(tempRect, 1.8f * density, 1.8f * density, glyph)
         } else {
-            val path = android.graphics.Path()
-            path.moveTo(cxp - 5.5f * density, by - 10f * density)
-            path.lineTo(cxp + 9f * density, by)
-            path.lineTo(cxp - 5.5f * density, by + 10f * density)
-            path.close()
-            canvas.drawPath(path, glyph)
+            tempPath.reset()
+            tempPath.moveTo(cxp - 5.5f * density, by - 10f * density)
+            tempPath.lineTo(cxp + 9f * density, by)
+            tempPath.lineTo(cxp - 5.5f * density, by + 10f * density)
+            tempPath.close()
+            canvas.drawPath(tempPath, glyph)
         }
         drawSkip(canvas, cxp + 64f * density, by, forward = true)
     }
@@ -1046,24 +1113,19 @@ private class NotchPillView(
         glyph.color = 0xE6FFFFFF.toInt()
         val s = 4.5f * density
         val hgt = 9f * density
-        val path = android.graphics.Path()
+        tempPath.reset()
         if (forward) {
-            path.moveTo(cx - s, cy - hgt)
-            path.lineTo(cx + s, cy)
-            path.lineTo(cx - s, cy + hgt)
+            tempPath.moveTo(cx - s, cy - hgt)
+            tempPath.lineTo(cx + s, cy)
+            tempPath.lineTo(cx - s, cy + hgt)
         } else {
-            path.moveTo(cx + s, cy - hgt)
-            path.lineTo(cx - s, cy)
-            path.lineTo(cx + s, cy + hgt)
+            tempPath.moveTo(cx + s, cy - hgt)
+            tempPath.lineTo(cx - s, cy)
+            tempPath.lineTo(cx + s, cy + hgt)
         }
-        path.close()
-        canvas.drawPath(path, glyph)
+        tempPath.close()
+        canvas.drawPath(tempPath, glyph)
         glyph.color = Color.WHITE
-    }
-
-    private fun fmt(ms: Long): String {
-        val total = (ms / 1000).coerceAtLeast(0)
-        return "%d:%02d".format(total / 60, total % 60)
     }
 
     private fun setExpanded(target: Boolean) {
@@ -1157,7 +1219,7 @@ private class NotchPillView(
                     onMoveEnd()
                 } else if (longFired) {
                     longFired = false
-                } else if (event.x > width - 30f * density) {
+                } else if (event.x > NotchLayoutMath.collapsedPlayPauseHitX(width, density, scaleF)) {
                     // Pause / play at the right cap of the pill.
                     if (playing) c.transportControls.pause() else c.transportControls.play()
                 } else {
@@ -1203,11 +1265,13 @@ private class NotchPillView(
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!animator.isStarted) animator.start()
+    }
+
     override fun onDetachedFromWindow() {
-        animator.cancel()
-        expandAnim?.cancel()
-        pulseAnim?.cancel()
-        pressAnim?.cancel()
+        releaseAnimators()
         super.onDetachedFromWindow()
     }
 }

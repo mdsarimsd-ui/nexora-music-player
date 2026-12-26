@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -96,15 +97,18 @@ class MusicHapticsController @Inject constructor(
 
     init {
         runCatching {
-            context.registerReceiver(
+            ContextCompat.registerReceiver(
+                context,
                 powerSaveReceiver,
-                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         }
     }
 
     private val hasAmplitudeControl: Boolean by lazy {
-        runCatching { vibrator?.hasAmplitudeControl() == true }.getOrDefault(false)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            runCatching { vibrator?.hasAmplitudeControl() == true }.getOrDefault(false)
     }
 
     fun isDeviceHapticsCapable(): Boolean = vibrator?.hasVibrator() == true
@@ -247,6 +251,7 @@ class MusicHapticsController @Inject constructor(
     }
 
     private fun disableHardwareGenerator() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         try {
             hapticGenerator?.enabled = false
         } catch (_: Throwable) {
@@ -255,8 +260,10 @@ class MusicHapticsController @Inject constructor(
 
     private fun releaseHardwareGenerator() {
         try {
-            hapticGenerator?.enabled = false
-            hapticGenerator?.release()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                hapticGenerator?.enabled = false
+                hapticGenerator?.release()
+            }
         } catch (_: Throwable) {
         } finally {
             hapticGenerator = null
@@ -330,7 +337,7 @@ class MusicHapticsController @Inject constructor(
     ) {
         val vib = vibrator ?: return
         try {
-            if (hasAmplitudeControl) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasAmplitudeControl) {
                 // Shaped, full-range pulses (SpatialFlow-style): long and strong
                 // enough to be felt in the hand. The old 10-20 ms primitives at
                 // low scale were below what most motors can render.

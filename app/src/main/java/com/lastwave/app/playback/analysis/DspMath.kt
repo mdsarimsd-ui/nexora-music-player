@@ -281,8 +281,8 @@ object DspMath {
         NamedStage("bassFoundation", JvmBiquad.peaking(sampleRateHz, 72.0, 0.80, 3.2)),
         NamedStage("lowMidSeparation", JvmBiquad.peaking(sampleRateHz, 280.0, 0.90, -3.0)),
         NamedStage("boxinessControl", JvmBiquad.peaking(sampleRateHz, 750.0, 0.85, -1.4)),
-        NamedStage("presenceDetail", JvmBiquad.peaking(sampleRateHz, 3400.0, 0.85, 3.8)),
-        NamedStage("airDetail", JvmBiquad.highShelf(sampleRateHz, 10500.0, 0.85, 4.8)),
+        NamedStage("presenceDetail", JvmBiquad.peaking(sampleRateHz, 3400.0, 0.90, 3.2)),
+        NamedStage("airDetail", JvmBiquad.highShelf(sampleRateHz, 11000.0, 0.80, 4.0)),
         NamedStage("monoBassFilter", JvmBiquad.highPass(sampleRateHz, 130.0, 0.7071067811865476)),
         NamedStage("airExciterFilter", JvmBiquad.highPass(sampleRateHz, 6000.0, 0.7071067811865476)),
     )

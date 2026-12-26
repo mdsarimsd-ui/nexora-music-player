@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Настроение и жанры</string>
+    <string name="moods_open_all">Все настроения и жанры</string>
+    <string name="moods_load_failed">Не удалось загрузить страницу. Попробуйте ещё раз.</string>
+    <string name="moods_empty">Пока здесь ничего нет. Попробуйте позже.</string>
+    <string name="moods_retry">Повторить</string>
+    <string name="moods_loading">Загрузка настроений и жанров</string>
+</resources>

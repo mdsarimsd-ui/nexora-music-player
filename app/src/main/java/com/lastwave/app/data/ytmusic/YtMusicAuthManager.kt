@@ -9,6 +9,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,14 +40,15 @@ class YtMusicAuthManager @Inject constructor(
 
     init {
         scope.launch {
-            runCatching {
+            try {
                 preferences.connection.collect {
                     _connection.value = it
                     connectionLoaded.complete(Unit)
                 }
-            }.onFailure {
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 connectionLoaded.complete(Unit)
-                Log.w(TAG, "Failed to observe YT connection", it)
+                Log.w(TAG, "Failed to observe YT connection", e)
             }
         }
     }
@@ -123,7 +126,7 @@ class YtMusicAuthManager @Inject constructor(
     suspend fun signOut() {
         _connection.value = YtConnection.DISCONNECTED
         preferences.clearConnection()
-        runCatching {
+        try {
             withContext(Dispatchers.Main) {
                 val cm = CookieManager.getInstance()
                 suspendCancellableCoroutine<Boolean> { cont ->
@@ -134,6 +137,8 @@ class YtMusicAuthManager @Inject constructor(
                 cm.flush()
                 WebStorage.getInstance().deleteAllData()
             }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
         }
     }
 
@@ -178,6 +183,7 @@ class YtMusicAuthManager @Inject constructor(
             Log.i(TAG, "Auto-refreshed YouTube Music session cookies from CookieManager")
             true
         } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
             Log.w(TAG, "Could not auto-refresh cookies from CookieManager", e)
             false
         }

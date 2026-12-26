@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Climas e gêneros</string>
+    <string name="moods_open_all">Explorar todos os climas e gêneros</string>
+    <string name="moods_load_failed">Não foi possível carregar esta página. Tente novamente.</string>
+    <string name="moods_empty">Nada por aqui agora. Tente novamente mais tarde.</string>
+    <string name="moods_retry">Tentar novamente</string>
+    <string name="moods_loading">Carregando climas e gêneros</string>
+</resources>

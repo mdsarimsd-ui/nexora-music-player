@@ -263,6 +263,33 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.DarkMode
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import com.lastwave.app.data.scrobbler.ExtraService
+import com.lastwave.app.data.local.SeekbarStyle
+import com.lastwave.app.data.local.CELLULAR_QUALITY_AUTO
+import com.lastwave.app.ui.ai.AiAssistantSheet
+import com.lastwave.app.ui.ai.AiEntryBus
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.QueuePlayNext
+import androidx.compose.material.icons.filled.StayCurrentPortrait
+import androidx.compose.material.icons.filled.Downloading
+import androidx.compose.material.icons.filled.VolumeDown
+import androidx.compose.material.icons.filled.SurroundSound
+import androidx.compose.material.icons.filled.LinearScale
+import androidx.compose.material.icons.filled.ColorLens
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Animation
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Block
+import com.lastwave.app.ui.common.GlassHeaderLayout
 
 
 internal data class AccentPreset(val name: String, val hex: String)
@@ -538,6 +565,634 @@ internal fun ColorWheelSheet(onDismiss: () -> Unit, onApply: (Color) -> Unit) {
                 Button(onClick = { onApply(previewColor) }, shape = ExpressivePillShape, modifier = Modifier.weight(1f).height(48.dp)) { Text(stringResource(R.string.common_apply)) }
             }
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+internal fun androidx.compose.foundation.lazy.LazyListScope.settingsAppearanceTabContent(
+    viewModel: SettingsViewModel,
+    theme: com.lastwave.app.data.repository.ThemeUiState?,
+    misc: com.lastwave.app.data.local.MiscSettings,
+    highlightedSettingId: String?,
+    onOpenSeekbarStyleDialog: () -> Unit,
+    onOpenLyricsSettingsSheet: () -> Unit,
+    onOpenTranslationLanguageDialog: () -> Unit,
+) {
+                        item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel(stringResource(R.string.settings_section_appearance))
+                    SettingsGroup(rowCount = 17) { index, position ->
+                        val notchCtx = LocalContext.current
+                        when (index) {
+                            0 -> ThemeModeSelectorCard(
+                                currentThemeMode = theme?.themeMode ?: ThemeMode.SYSTEM,
+                                onSelectThemeMode = viewModel::setThemeMode,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.theme_mode"),
+                            )
+                            1 -> AppIconSelectorCard(
+                                currentIcon = theme?.appIcon ?: AppIcon.DEFAULT,
+                                onSelectAppIcon = viewModel::setAppIcon,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.app_icon"),
+                            )
+                            2 -> SettingsToggleCard(
+                                icon = Icons.Filled.AutoAwesome,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_nexora_theme),
+                                subtitle = stringResource(R.string.settings_nexora_theme_sub),
+                                checked = theme?.isNexoraTheme ?: false,
+                                onCheckedChange = viewModel::setNexoraTheme,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.lastwave_theme"),
+                            )
+                            3 -> SettingsToggleCard(
+                                icon = Icons.Filled.Contrast,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_amoled),
+                                subtitle = stringResource(R.string.settings_amoled_sub),
+                                checked = theme?.amoled ?: false,
+                                enabled = theme?.themeMode != ThemeMode.LIGHT,
+                                onCheckedChange = viewModel::setAmoled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.amoled"),
+                            )
+                            4 -> SettingsToggleCard(
+                                icon = Icons.Filled.Palette,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_legacy_colors),
+                                subtitle = stringResource(R.string.settings_legacy_colors_sub),
+                                checked = theme?.useLegacyColors ?: false,
+                                enabled = !(theme?.amoled ?: false),
+                                onCheckedChange = viewModel::setLegacyColors,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.legacy_colors"),
+                            )
+                            5 -> SettingsToggleCard(
+                                icon = Icons.Filled.Palette,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_dynamic_color),
+                                subtitle = stringResource(R.string.settings_dynamic_color_sub),
+                                checked = theme?.mode == AccentMode.DYNAMIC && !(theme?.isNexoraTheme ?: false),
+                                onCheckedChange = { enabled ->
+                                    if (enabled && (theme?.isNexoraTheme == true)) {
+                                        viewModel.setNexoraTheme(false)
+                                    }
+                                    viewModel.setAccentMode(if (enabled) AccentMode.DYNAMIC else AccentMode.MANUAL)
+                                },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.dynamic_color"),
+                            )
+                            6 -> SettingsToggleCard(
+                                icon = Icons.Filled.BubbleChart,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_liquid_glass),
+                                subtitle = stringResource(R.string.settings_liquid_glass_sub),
+                                checked = theme?.liquidGlass ?: true,
+                                onCheckedChange = viewModel::setLiquidGlass,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.liquid_glass"),
+                            )
+                            15 -> {
+                                SettingsToggleCard(
+                                icon = Icons.Filled.BubbleChart,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = "Notch player",
+                                subtitle = "Liquid glass pill under the camera cutout while music plays",
+                                checked = com.lastwave.app.ui.overlay.NotchPlayerPrefs.enabled(notchCtx),
+                                onCheckedChange = { notchOn ->
+                                    com.lastwave.app.ui.overlay.NotchPlayerPrefs.setEnabled(notchCtx, notchOn)
+                                    if (notchOn) {
+                                        if (android.provider.Settings.canDrawOverlays(notchCtx)) {
+                                            com.lastwave.app.ui.overlay.NotchPlayerService.maybeStart(notchCtx)
+                                        } else {
+                                            runCatching {
+                                                notchCtx.startActivity(
+                                                    android.content.Intent(
+                                                        android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                        android.net.Uri.parse("package:" + notchCtx.packageName),
+                                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        com.lastwave.app.ui.overlay.NotchPlayerService.maybeStop(notchCtx)
+                                    }
+                                },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.notch_player"),
+                                )
+                                if (com.lastwave.app.ui.overlay.NotchPlayerPrefs.enabled(notchCtx)) {
+                                    NotchAnimControls(notchCtx)
+                                    NotchLayoutControls(notchCtx)
+                                }
+                            }
+                            7 -> SettingsToggleCard(
+                                icon = Icons.Filled.Apps,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_md3_nav_bar),
+                                subtitle = stringResource(R.string.settings_md3_nav_bar_sub),
+                                checked = theme?.md3NavBar ?: false,
+                                onCheckedChange = viewModel::setMd3NavBar,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.md3_nav_bar"),
+                            )
+                            8 -> SettingsToggleCard(
+                                icon = Icons.Filled.VisibilityOff,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_hide_nav_tabs),
+                                subtitle = stringResource(R.string.settings_hide_nav_tabs_sub),
+                                checked = theme?.hideNavTabs ?: false,
+                                onCheckedChange = viewModel::setHideNavTabs,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.hide_nav_tabs"),
+                            )
+                            6 -> SettingsToggleCard(
+                                icon = Icons.Filled.ColorLens,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_dynamic_now_playing),
+                                subtitle = stringResource(R.string.settings_dynamic_now_playing_sub),
+                                checked = misc.dynamicNowPlayingEnabled,
+                                onCheckedChange = viewModel::setDynamicNowPlaying,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.dynamic_now_playing"),
+                            )
+                            7 -> SettingsToggleCard(
+                                icon = Icons.Filled.TextFields,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_app_font),
+                                subtitle = stringResource(R.string.settings_app_font_sub),
+                                checked = misc.useCustomFont,
+                                onCheckedChange = viewModel::setUseCustomFont,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.app_font"),
+                            )
+                            8 -> SettingsToggleCard(
+                                icon = Icons.Filled.FormatBold,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_bold_font),
+                                subtitle = stringResource(R.string.settings_bold_font_sub),
+                                checked = misc.useBoldFont,
+                                onCheckedChange = viewModel::setUseBoldFont,
+                                position = position,
+                            )
+                            9 -> SettingsToggleCard(
+                                icon = Icons.Filled.Vibration,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_ui_haptics),
+                                subtitle = stringResource(R.string.settings_ui_haptics_sub),
+                                checked = theme?.uiHaptics ?: true,
+                                onCheckedChange = viewModel::setUiHaptics,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.ui_haptics"),
+                            )
+                            13 -> SettingsToggleCard(
+                                icon = Icons.Filled.VerticalAlignBottom,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_collapsing_nav_bar),
+                                subtitle = stringResource(R.string.settings_collapsing_nav_bar_sub),
+                                checked = misc.collapsingNavBar,
+                                onCheckedChange = viewModel::setCollapsingNavBar,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.collapsing_nav_bar"),
+                            )
+                            14 -> SettingsToggleCard(
+                                icon = Icons.Filled.MoreVert,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_legacy_track_menu),
+                                subtitle = stringResource(R.string.settings_legacy_track_menu_sub),
+                                checked = misc.useLegacyTrackMenu,
+                                onCheckedChange = viewModel::setLegacyTrackMenu,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.legacy_track_menu"),
+                            )
+                            16 -> SettingsToggleCard(
+                                icon = Icons.Filled.BubbleChart,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = "Support with ads",
+                                subtitle = "Off by default. On: at most 3 short ads a day, then the whole day stays ad-free. Donations still help most.",
+                                checked = com.lastwave.app.ui.ads.AdGate.enabled(notchCtx),
+                                onCheckedChange = { adsOn ->
+                                    com.lastwave.app.ui.ads.AdGate.setEnabled(notchCtx, adsOn)
+                                },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.support_ads"),
+                            )
+                        }
+                    }
+                }
+            }
+
+                        item {
+                Column {
+                    SectionLabel("Glass theme")
+                    Spacer(Modifier.height(10.dp))
+                    Card(
+                        shape = CardOuterShape,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                "Liquid glass style",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    "classic" to "Classic",
+                                    "bold" to "Bold",
+                                    "chrome" to "Chrome",
+                                ).forEach { (id, label) ->
+                                    FilterChip(
+                                        selected = (theme?.glassStyle ?: "classic") == id,
+                                        onClick = { viewModel.setGlassTheme(id) },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+                            Text(
+                                "Bold: heavier frost. Chrome: stronger edge refraction with a shine.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+                        item {
+                Column {
+                    SectionLabel(stringResource(R.string.settings_section_accent))
+                    Spacer(Modifier.height(10.dp))
+                    Card(
+                        shape = CardOuterShape,
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (highlightedSettingId == "appearance.accent_preset") MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceContainerHigh
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .settingHighlightGlow(
+                                isHighlighted = (highlightedSettingId == "appearance.accent_preset"),
+                                shape = CardOuterShape,
+                            ),
+                    ) {
+                        Column(Modifier.padding(20.dp)) {
+                            AccentPresetGrid(
+                                currentMode = theme?.mode ?: AccentMode.MANUAL,
+                                selectedHex = theme?.accentColorHex,
+                                onPickPreset = { hex ->
+                                    if (theme?.isNexoraTheme == true) {
+                                        viewModel.setNexoraTheme(false)
+                                    }
+                                    viewModel.setManualAccent(Color(android.graphics.Color.parseColor(hex)))
+                                },
+                                onPickMono = {
+                                    if (theme?.isNexoraTheme == true) {
+                                        viewModel.setNexoraTheme(false)
+                                    }
+                                    viewModel.setAccentMode(AccentMode.MONOCHROME)
+                                },
+                                onPickCustom = viewModel::openColorWheel,
+                            )
+                        }
+                    }
+                }
+            }
+
+                        item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel(stringResource(R.string.settings_section_experimental))
+                    SettingsGroup(rowCount = 6) { index, position ->
+                        when (index) {
+                            0 -> SettingsToggleCard(
+                                icon = Icons.Filled.Subtitles,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = "Word-by-word lyrics",
+                                subtitle = if (misc.wordByWordLyrics) {
+                                    "Real-time syllable sync & karaoke highlight"
+                                } else {
+                                    "Line-by-line synced lyrics"
+                                },
+                                checked = misc.wordByWordLyrics,
+                                onCheckedChange = viewModel::setWordByWordLyrics,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.word_by_word_lyrics"),
+                            )
+                            1 -> SettingsActionCard(
+                                icon = Icons.Filled.Waves,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_seekbar_style),
+                                subtitle = when (misc.seekbarStyle) {
+                                    SeekbarStyle.DEFAULT -> stringResource(R.string.settings_seekbar_style_default)
+                                    SeekbarStyle.WAVY -> stringResource(R.string.settings_seekbar_style_wavy)
+                                    SeekbarStyle.WAVEFORM -> stringResource(R.string.settings_seekbar_style_waveform)
+                                },
+                                onClick = { onOpenSeekbarStyleDialog() },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.wavy_seekbar"),
+                            )
+                            2 -> SettingsToggleCard(
+                                icon = Icons.Filled.RotateRight,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_rotating_background),
+                                subtitle = if (misc.rotatingBackgroundEnabled) {
+                                    stringResource(R.string.settings_rotating_background_on)
+                                } else {
+                                    stringResource(R.string.settings_rotating_background_off)
+                                },
+                                checked = misc.rotatingBackgroundEnabled,
+                                onCheckedChange = viewModel::setRotatingBackgroundEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.rotating_background"),
+                            )
+                            3 -> SettingsToggleCard(
+                                icon = Icons.Filled.Animation,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_lyrics_rotating_background),
+                                subtitle = if (misc.lyricsRotatingBackgroundEnabled) {
+                                    stringResource(R.string.settings_lyrics_rotating_background_on)
+                                } else {
+                                    stringResource(R.string.settings_lyrics_rotating_background_off)
+                                },
+                                checked = misc.lyricsRotatingBackgroundEnabled,
+                                onCheckedChange = viewModel::setLyricsRotatingBackgroundEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.lyrics_rotating_background"),
+                            )
+                            4 -> SettingsToggleCard(
+                                icon = Icons.Filled.Waves,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_fluid_beat_sync),
+                                subtitle = if (misc.fluidBeatSyncEnabled) {
+                                    stringResource(R.string.settings_fluid_beat_sync_on)
+                                } else {
+                                    stringResource(R.string.settings_fluid_beat_sync_off)
+                                },
+                                checked = misc.fluidBeatSyncEnabled,
+                                onCheckedChange = viewModel::setFluidBeatSyncEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.fluid_beat_sync"),
+                            )
+                            5 -> SettingsActionCard(
+                                icon = Icons.Filled.Lyrics,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_lyrics_settings),
+                                subtitle = stringResource(R.string.settings_lyrics_settings_sub),
+                                onClick = { onOpenLyricsSettingsSheet() },
+                                position = position,
+                                isHighlighted = false,
+                            )
+                        }
+                    }
+                    SettingsGroup(rowCount = 3) { index, position ->
+                        when (index) {
+                            0 -> SettingsActionCard(
+                                icon = Icons.Filled.Translate,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.set_translation_language_title),
+                                subtitle = if (misc.translationLanguage.isBlank()) {
+                                    stringResource(R.string.set_translation_language_follows)
+                                } else {
+                                    translationLanguageName(misc.translationLanguage, Locale.getDefault())
+                                },
+                                onClick = { onOpenTranslationLanguageDialog() },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.translation_language"),
+                            )
+                            1 -> SettingsToggleCard(
+                                icon = Icons.Filled.SmartDisplay,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_music_video),
+                                subtitle = if (misc.musicVideoEnabled) {
+                                    stringResource(R.string.settings_music_video_on)
+                                } else {
+                                    stringResource(R.string.settings_music_video_off)
+                                },
+                                checked = misc.musicVideoEnabled,
+                                onCheckedChange = viewModel::setMusicVideoEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.music_video"),
+                            )
+                            2 -> SettingsToggleCard(
+                                icon = Icons.Filled.PlayCircle,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = "Button Now playing",
+                                subtitle = if (misc.buttonNowPlayingEnabled) {
+                                    "Floating button mode active • Card hidden"
+                                } else {
+                                    "Classic bottom now playing card"
+                                },
+                                checked = misc.buttonNowPlayingEnabled,
+                                onCheckedChange = viewModel::setButtonNowPlayingEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.button_now_playing"),
+                            )
+                        }
+                    }
+                }
+            }
+
+                        item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionLabel(stringResource(R.string.settings_canvas_enabled))
+                    val canvasRowCount = if (misc.canvasEnabled) 4 else 2
+                    SettingsGroup(rowCount = canvasRowCount) { index, position ->
+                        when (index) {
+                            0 -> SettingsToggleCard(
+                                icon = Icons.Filled.SmartDisplay,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_canvas_enabled),
+                                subtitle = stringResource(R.string.settings_canvas_enabled_sub),
+                                checked = misc.canvasEnabled,
+                                onCheckedChange = viewModel::setCanvasEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.canvas_enabled"),
+                            )
+                            1 -> SettingsToggleCard(
+                                icon = Icons.Filled.Visibility,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_canvas_full_bleed),
+                                subtitle = stringResource(R.string.settings_canvas_full_bleed_sub),
+                                checked = misc.canvasFullBleed,
+                                onCheckedChange = viewModel::setCanvasFullBleed,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.canvas_full_bleed"),
+                            )
+                            2 -> SettingsToggleCard(
+                                icon = Icons.Filled.AutoAwesome,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_canvas_gradient_blur),
+                                subtitle = stringResource(R.string.settings_canvas_gradient_blur_sub),
+                                checked = misc.canvasGradientBlurEnabled,
+                                onCheckedChange = viewModel::setCanvasGradientBlurEnabled,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.canvas_gradient_blur"),
+                            )
+                            3 -> SettingsToggleCard(
+                                icon = Icons.Filled.CloudDownload,
+                                iconContainer = MaterialTheme.colorScheme.surfaceVariant,
+                                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                title = stringResource(R.string.settings_canvas_cellular),
+                                subtitle = stringResource(R.string.settings_canvas_cellular_sub),
+                                checked = misc.canvasOverCellular,
+                                onCheckedChange = viewModel::setCanvasOverCellular,
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "appearance.canvas_cellular"),
+                            )
+                        }
+                    }
+                }
+            }
+
+}
+
+@Composable
+internal fun NotchLayoutControls(ctx: android.content.Context) {
+    val density = ctx.resources.displayMetrics.density
+    val sizeState = remember {
+        mutableStateOf(com.lastwave.app.ui.overlay.NotchPlayerPrefs.scalePct(ctx).toFloat())
+    }
+    val oxState = remember {
+        mutableStateOf(com.lastwave.app.ui.overlay.NotchPlayerPrefs.offsetX(ctx) / density)
+    }
+    val oyState = remember {
+        mutableStateOf(com.lastwave.app.ui.overlay.NotchPlayerPrefs.offsetY(ctx) / density)
+    }
+    fun push() {
+        com.lastwave.app.ui.overlay.NotchPlayerPrefs.setLayout(
+            ctx,
+            (oxState.value * density).toInt(),
+            (oyState.value * density).toInt(),
+            sizeState.value.roundToInt(),
+        )
+        com.lastwave.app.ui.overlay.NotchPlayerService.applyLayout(ctx)
+    }
+    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Text(
+            "Size \u2022 ${sizeState.value.roundToInt()}%",
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Slider(
+            value = sizeState.value,
+            valueRange = 60f..160f,
+            onValueChange = { sizeState.value = it },
+            onValueChangeFinished = { push() },
+        )
+        Text(
+            "Left / right \u2022 ${oxState.value.roundToInt()}dp",
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Slider(
+            value = oxState.value,
+            valueRange = -160f..160f,
+            onValueChange = { oxState.value = it },
+            onValueChangeFinished = { push() },
+        )
+        Text(
+            "Up / down \u2022 ${oyState.value.roundToInt()}dp",
+            style = MaterialTheme.typography.labelMedium,
+        )
+        Slider(
+            value = oyState.value,
+            valueRange = -20f..160f,
+            onValueChange = { oyState.value = it },
+            onValueChangeFinished = { push() },
+        )
+        TextButton(onClick = {
+            sizeState.value = 100f
+            oxState.value = 0f
+            oyState.value = 0f
+            push()
+        }) { Text("Reset notch position") }
+        Text(
+            "Long-press the notch pill and drag it anywhere, too.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+internal fun NotchAnimControls(ctx: android.content.Context) {
+    val styleState = remember {
+        mutableStateOf(com.lastwave.app.ui.overlay.NotchPlayerPrefs.animStyle(ctx))
+    }
+    val names = listOf("Classic", "Beat bars", "Progress ring", "Liquid morph")
+    val hints = listOf(
+        "Five bars dance while music plays",
+        "Bars pulse to the beat",
+        "Progress wraps the camera",
+        "Tap melts the card open",
+    )
+    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+        Text("Pill animation", style = MaterialTheme.typography.labelMedium)
+        Spacer(Modifier.height(6.dp))
+        for (row in 0 until 2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (col in 0 until 2) {
+                    val i = row * 2 + col
+                    val selected = styleState.value == i
+                    TextButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            styleState.value = i
+                            com.lastwave.app.ui.overlay.NotchPlayerPrefs.setAnimStyle(ctx, i)
+                            com.lastwave.app.ui.overlay.NotchPlayerService.applyLayout(ctx)
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            containerColor =
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                else Color.Transparent,
+                            contentColor =
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface,
+                        ),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                names[i],
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                fontSize = 12.sp,
+                            )
+                            Text(hints[i], fontSize = 9.sp, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+            }
         }
     }
 }

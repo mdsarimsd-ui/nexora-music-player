@@ -362,6 +362,7 @@ class SettingsViewModel @Inject constructor(
         }
 
     private val eqPreviews = Channel<Pair<Boolean, FloatArray>>(Channel.CONFLATED)
+    private val eqPreampPreviews = Channel<Float>(Channel.CONFLATED)
 
     private suspend fun applyNativeAudio(block: (NativeAudioEngine) -> Unit) =
         withContext(Dispatchers.Default) { block(audioEngine.get()) }
@@ -370,8 +371,9 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             for ((enabled, gains) in eqPreviews) {
                 try {
+                    // Direct-route-only preview (no-op when DspProcessor or fallback owns 15-band EQ).
                     audioEffectsEngine.previewMusicoletEq(enabled, gains)
-                applyNativeAudio { it.setEqualizer(enabled, gains) }
+                    applyNativeAudio { it.setEqualizer(enabled, gains) }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -380,6 +382,19 @@ class SettingsViewModel @Inject constructor(
                 } catch (error: LinkageError) {
                     android.util.Log.e(SETTINGS_TAG, "Equalizer unavailable", error)
                     _uiState.update { it.copy(toastMessage = appContext.getString(com.lastwave.app.R.string.toast_eq_missing)) }
+                }
+            }
+        }
+        viewModelScope.launch {
+            for (preampDb in eqPreampPreviews) {
+                try {
+                    applyNativeAudio { it.setEqualizerPreampDb(preampDb) }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    android.util.Log.e(SETTINGS_TAG, "Equalizer preamp preview failed", error)
+                } catch (error: LinkageError) {
+                    android.util.Log.e(SETTINGS_TAG, "Equalizer preamp unavailable", error)
                 }
             }
         }
@@ -765,6 +780,11 @@ class SettingsViewModel @Inject constructor(
         settingsPreferences.setClarityAtmosBypass(enabled)
     }
 
+    fun setHeadphoneCrossfeedEnabled(enabled: Boolean) = launchSettingsAction("update headphone crossfeed") {
+        applyNativeAudio { it.setCrossfeedEnabled(enabled) }
+        settingsPreferences.setHeadphoneCrossfeedEnabled(enabled)
+    }
+
     // ── Loudness normalization (ReplayGain, default OFF) ──
 
     val loudness: StateFlow<com.lastwave.app.playback.LoudnessSettings> = loudnessPrefs.settings
@@ -934,6 +954,27 @@ class SettingsViewModel @Inject constructor(
         if (bandIndex !in immediateEqGains.indices) return
         previewEqBandGain(bandIndex, gainDb)
         launchSettingsAction("update the equalizer band") { equalizerPreferences.setBandGain(bandIndex, gainDb) }
+    }
+
+    /** Audible preview for the dedicated EQ preamp slider (-12..+6 dB). */
+    fun previewEqPreampDb(db: Float) {
+        if (!db.isFinite()) return
+        val safeDb = db.coerceIn(
+            com.lastwave.app.data.local.EQ_PREAMP_MIN_DB,
+            com.lastwave.app.data.local.EQ_PREAMP_MAX_DB,
+        )
+        eqPreampPreviews.trySend(safeDb)
+    }
+
+    /** Persists and applies the dedicated EQ preamp (-12..+6 dB), independent of LoudnessMode. */
+    fun setEqPreampDb(db: Float) {
+        if (!db.isFinite()) return
+        val safeDb = db.coerceIn(
+            com.lastwave.app.data.local.EQ_PREAMP_MIN_DB,
+            com.lastwave.app.data.local.EQ_PREAMP_MAX_DB,
+        )
+        eqPreampPreviews.trySend(safeDb)
+        launchSettingsAction("update equalizer preamp") { equalizerPreferences.setEqPreampDb(safeDb) }
     }
 
     /** Musicolet-style bass boost: on/off plus strength 0-100%. */

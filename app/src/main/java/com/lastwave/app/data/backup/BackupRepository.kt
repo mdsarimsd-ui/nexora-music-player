@@ -17,17 +17,20 @@ import com.lastwave.app.data.local.db.SavedPlaylistDao
 import com.lastwave.app.data.local.db.SavedPlaylistEntity
 import com.lastwave.app.data.local.db.RecommendationExclusionDao
 import com.lastwave.app.data.local.db.RecommendationExclusionEntity
-import com.lastwave.app.data.local.readSafely
 import com.lastwave.app.data.playlist.PlaylistPublicMirror
+import com.lastwave.app.data.scrobbler.ExtraService
 import com.lastwave.app.playback.loudnessDataStore
 import com.lastwave.app.playback.usb.internalDirectDataStore
 import com.lastwave.app.playback.usb.usbExclusiveDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -133,40 +136,44 @@ class BackupRepository @Inject constructor(
         return BackupCheck.Valid(backup.playlists.size)
     }
 
-    suspend fun buildBackup(appVersionName: String): String = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val prefsSnapshot = dataStore.data.first().toSnapshot()
-        val extraStores = extraStores().mapValues { (_, store) -> store.data.first().toSnapshot() }
-        val playlists = playlistDao.getAll().map {
-            BackupPlaylistSnapshot(
-                id = it.id,
-                title = it.title,
-                subtitle = it.subtitle,
-                mode = it.mode,
-                tracksJson = it.tracksJson,
-                createdAtMillis = it.createdAtMillis,
-                discoverSignature = it.discoverSignature,
-                customCoverUri = it.customCoverUri,
-                isPinned = it.isPinned,
+    suspend fun buildBackup(appVersionName: String): String =
+        buildBackupInternal(appVersionName, includeSecrets = false)
+
+    private suspend fun buildBackupInternal(appVersionName: String, includeSecrets: Boolean): String =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val prefsSnapshot = dataStore.data.first().toSnapshot(includeSecrets = includeSecrets)
+            val extraStores = extraStores().mapValues { (_, store) -> store.data.first().toSnapshot(includeSecrets = includeSecrets) }
+            val playlists = playlistDao.getAll().map {
+                BackupPlaylistSnapshot(
+                    id = it.id,
+                    title = it.title,
+                    subtitle = it.subtitle,
+                    mode = it.mode,
+                    tracksJson = it.tracksJson,
+                    createdAtMillis = it.createdAtMillis,
+                    discoverSignature = it.discoverSignature,
+                    customCoverUri = it.customCoverUri,
+                    isPinned = it.isPinned,
+                )
+            }
+            val exclusions = recommendationExclusionDao.getAll().map {
+                BackupRecommendationExclusionSnapshot(
+                    trackKey = it.trackKey,
+                    excludedAtMillis = it.excludedAtMillis,
+                    trackName = it.trackName,
+                    artistName = it.artistName,
+                )
+            }
+            val backup = BackupFile(
+                createdAt = System.currentTimeMillis(),
+                appVersion = appVersionName,
+                prefs = prefsSnapshot,
+                playlists = playlists,
+                recommendationExclusions = exclusions,
+                extraStores = extraStores,
             )
+            json.encodeToString(backup)
         }
-        val exclusions = recommendationExclusionDao.getAll().map {
-            BackupRecommendationExclusionSnapshot(
-                trackKey = it.trackKey,
-                excludedAtMillis = it.excludedAtMillis,
-                trackName = it.trackName,
-                artistName = it.artistName,
-            )
-        }
-        val backup = BackupFile(
-            createdAt = System.currentTimeMillis(),
-            appVersion = appVersionName,
-            prefs = prefsSnapshot,
-            playlists = playlists,
-            recommendationExclusions = exclusions,
-            extraStores = extraStores,
-        )
-        json.encodeToString(backup)
-    }
 
     suspend fun restore(
         content: String,
@@ -175,6 +182,7 @@ class BackupRepository @Inject constructor(
         val backup = try {
             json.decodeFromString<BackupFile>(content)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             return RestoreResult.InvalidFile
         }
         if (backup.type != BACKUP_TYPE && backup.type != BACKUP_TYPE_LEGACY) return RestoreResult.InvalidFile
@@ -183,28 +191,46 @@ class BackupRepository @Inject constructor(
         val currentPrefs = try {
             dataStore.data.first()
         } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
             return RestoreResult.Failed(error.message ?: "Could not read current settings")
         }
-        val preservedAuthStrings = if (preserveSignedInSession) {
-            AUTH_PREFERENCE_NAMES.mapNotNull { name ->
-                currentPrefs.readSafely(stringPreferencesKey(name))?.let { value -> name to value }
-            }.toMap()
-        } else {
-            emptyMap()
+        val preservedEntries: Map<Preferences.Key<*>, Any> = currentPrefs.asMap().filterKeys { key ->
+            isSensitivePreferenceKey(key.name) ||
+                (preserveSignedInSession && key.name in AUTH_PREFERENCE_NAMES)
         }
 
-        val previousPrefsSnapshot = try { buildBackup("rollback") } catch (e: Exception) { null }
-        val previousPlaylists = try { playlistDao.getAll() } catch (e: Exception) { emptyList() }
-        val previousExclusions = try { recommendationExclusionDao.getAll() } catch (e: Exception) { emptyList() }
+        val previousPrefsSnapshot = try {
+            buildBackupInternal("rollback", includeSecrets = true)
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+        val previousPlaylists = try {
+            playlistDao.getAll()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
+        val previousExclusions = try {
+            recommendationExclusionDao.getAll()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
 
         return try {
             dataStore.edit { mutablePrefs ->
                 mutablePrefs.clear()
                 mutablePrefs.applySnapshot(backup.prefs)
-                if (preserveSignedInSession) {
-                    preservedAuthStrings.forEach { (name, value) ->
-                        mutablePrefs[stringPreferencesKey(name)] = value
+                preservedEntries.forEach { (key, value) ->
+                    // Never wipe current secrets just because new backups omit them;
+                    // when preserveSignedInSession is true, current auth always wins.
+                    if (preserveSignedInSession || !backup.prefs.containsKey(key.name)) {
+                        @Suppress("UNCHECKED_CAST")
+                        mutablePrefs[key as Preferences.Key<Any>] = value
                     }
+                }
+                if (preserveSignedInSession) {
                     mutablePrefs[booleanPreferencesKey(GUEST_MODE_PREFERENCE)] = false
                 }
             }
@@ -238,12 +264,14 @@ class BackupRepository @Inject constructor(
             playlistPublicMirror.writeFromDatabase()
             RestoreResult.Success(backup.playlists.size, backup.recommendationExclusions.size)
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             try {
                 previousPrefsSnapshot?.let { rollback(it) }
                 playlistDao.replaceAll(previousPlaylists)
                 recommendationExclusionDao.clear()
                 recommendationExclusionDao.upsertAll(previousExclusions)
             } catch (rollbackError: Exception) {
+                currentCoroutineContext().ensureActive()
                 // Nothing more we can safely do — surface the original failure.
             }
             RestoreResult.Failed(e.message ?: "Restore failed")
@@ -274,7 +302,7 @@ class BackupRepository @Inject constructor(
         }
     }
 
-    private fun Preferences.toSnapshot(): BackupPrefsSnapshot {
+    private fun Preferences.toSnapshot(includeSecrets: Boolean): BackupPrefsSnapshot {
         val strings = mutableMapOf<String, String>()
         val booleans = mutableMapOf<String, Boolean>()
         val integers = mutableMapOf<String, Int>()
@@ -283,6 +311,7 @@ class BackupRepository @Inject constructor(
         val stringSets = mutableMapOf<String, Set<String>>()
         for (entry in asMap()) {
             val key = entry.key.name
+            if (!includeSecrets && isSensitivePreferenceKey(key)) continue
             when (val value = entry.value) {
                 is String -> strings[key] = value
                 is Boolean -> booleans[key] = value
@@ -299,6 +328,10 @@ class BackupRepository @Inject constructor(
         return BackupPrefsSnapshot(strings, booleans, integers, longs, floats, stringSets)
     }
 
+    private fun BackupPrefsSnapshot.containsKey(name: String): Boolean =
+        name in strings || name in booleans || name in integers ||
+            name in longs || name in floats || name in stringSets
+
     private fun MutablePreferences.applySnapshot(snapshot: BackupPrefsSnapshot) {
         snapshot.strings.forEach { (k, v) -> this[stringPreferencesKey(k)] = v }
         snapshot.booleans.forEach { (k, v) -> this[booleanPreferencesKey(k)] = v }
@@ -311,7 +344,7 @@ class BackupRepository @Inject constructor(
         snapshot.stringSets.forEach { (k, v) -> this[stringSetPreferencesKey(k)] = v }
     }
 
-    private companion object {
+    internal companion object {
         const val GUEST_MODE_PREFERENCE = "lw_guest_mode"
         val AUTH_PREFERENCE_NAMES = listOf(
             "lw_apikey",
@@ -319,5 +352,31 @@ class BackupRepository @Inject constructor(
             "lw_sessionkey",
             "lw_username",
         )
+        val EXCLUDED_SECRET_PREFERENCE_NAMES = setOf(
+            "lw_aiApiKey",
+            "lw_aiSessions",
+            "lw_apikey",
+            "lw_apisecret",
+            "lw_sessionkey",
+            "spotify_sp_dc",
+            "spotify_personal_token",
+            "spotify_client_token",
+            "ytm_cookies",
+        )
+
+        internal fun isSensitivePreferenceKey(key: String): Boolean {
+            if (key in EXCLUDED_SECRET_PREFERENCE_NAMES) return true
+            if (ExtraService.entries.any { it.credentialKey.name == key }) return true
+            val lower = key.lowercase(Locale.US)
+            return lower.endsWith("_token") ||
+                lower.endsWith("_secret") ||
+                lower.endsWith("_password") ||
+                lower.endsWith("_apikey") ||
+                lower.endsWith("_api_key") ||
+                lower.endsWith("_sessionkey") ||
+                lower.endsWith("_session_key") ||
+                lower.endsWith("_cookie") ||
+                lower.endsWith("_cookies")
+        }
     }
 }

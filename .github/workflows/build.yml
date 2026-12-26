@@ -6,13 +6,11 @@ on:
     paths-ignore:
       - '**.md'
       - 'Screenshot/**'
-      - '**.yml'
   pull_request:
     branches: [ main, master ]
     paths-ignore:
       - '**.md'
       - 'Screenshot/**'
-      - '**.yml'
   workflow_dispatch:
 
 jobs:
@@ -40,38 +38,35 @@ jobs:
       - name: Grant Gradle execute permission
         run: chmod +x gradlew
 
-      - name: Verify download, playback and scrobbler regressions
-        run: >-
-          ./gradlew :app:testDebugUnitTest
-          --tests 'com.lastwave.app.data.download.YouTubeDownloadResolverTest'
-          --tests 'com.lastwave.app.data.download.TrackDownloadTransferTest'
-          --tests 'com.lastwave.app.data.download.DownloadPayloadValidationTest'
-          --tests 'com.lastwave.app.data.music.AwaitSharedStreamTest'
-          --tests 'com.lastwave.app.data.download.ClearAllDownloadsTest'
-          --tests 'com.lastwave.app.data.download.AudioRestoreScanTest'
-          --tests 'com.lastwave.app.data.download.Mp4FlacRemuxerTest'
-          --tests 'com.lastwave.app.data.download.Fmp4IndexBuilderTest'
-          --tests 'com.lastwave.app.playback.ChunkedRangeDataSourceTest'
-          --tests 'com.lastwave.app.data.music.PlaybackCandidateRaceTest'
-          --tests 'com.lastwave.app.playback.automix.*'
-          --tests 'com.lastwave.app.data.scrobbler.*'
-          --tests 'com.lastwave.app.data.repository.ScrobbleRepositoryTest'
-          --tests 'com.lastwave.app.data.backup.BackupScrobblerCredentialsTest'
-          --tests 'com.lastwave.app.ui.settings.SettingsClearAllDataTest'
-          --stacktrace
+      - name: Verify C++20 DSP tests, unit tests, and Lint
+        run: |
+          cmake -S app/src/test/cpp -B build/host-dsp-asan -DCMAKE_CXX_COMPILER=g++ -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror"
+          cmake --build build/host-dsp-asan -j4
+          ctest --test-dir build/host-dsp-asan --output-on-failure
+          ./gradlew :app:testDebugUnitTest :app:lintDebug --stacktrace
 
-      - name: Upload regression test results
+      - name: Verify legacy minSdk=24 compilation
+        run: ./gradlew -PminSdk=24 :app:compileDebugKotlin --stacktrace
+
+      - name: Upload test and lint results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: Download-regression-test-results
+          name: Verification-reports
           path: |
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
             app/build/automix-renders/
           if-no-files-found: ignore
 
+      - name: Build Debug APK (unsigned fork / Dependabot PRs)
+        if: env.SIGNING_KEY == ''
+        run: ./gradlew assembleDebug --stacktrace
+
       - name: Build Release APK
+        if: env.SIGNING_KEY != ''
         env:
           ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET }}
           LASTWAVE_LYRICS_TOKEN: ${{ secrets.LASTWAVE_LYRICS_TOKEN }}
@@ -83,6 +78,7 @@ jobs:
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Stage Final APK
+        if: env.SIGNING_KEY != ''
         id: prep_apk
         run: |
           mkdir -p final_apk
@@ -101,6 +97,7 @@ jobs:
           ls -lh final_apk/
 
       - name: Verify APK signature + publish checksum
+        if: env.SIGNING_KEY != ''
         run: |
           SDKROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           APKSIGNER=$(find "$SDKROOT/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | head -n1)
@@ -117,6 +114,7 @@ jobs:
           cat final_apk/SHA256SUMS.txt
 
       - name: Upload Release APK
+        if: env.SIGNING_KEY != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Nexora-v${{ steps.prep_apk.outputs.version }}-APK

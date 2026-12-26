@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Stimmungen &amp; Genres</string>
+    <string name="moods_open_all">Alle Stimmungen und Genres durchstöbern</string>
+    <string name="moods_load_failed">Diese Seite konnte nicht geladen werden. Erneut versuchen.</string>
+    <string name="moods_empty">Aktuell nichts hier. Später erneut versuchen.</string>
+    <string name="moods_retry">Erneut versuchen</string>
+    <string name="moods_loading">Stimmungen und Genres werden geladen</string>
+</resources>

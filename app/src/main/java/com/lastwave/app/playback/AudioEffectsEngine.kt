@@ -12,10 +12,13 @@ import androidx.media3.common.Format
 import com.lastwave.app.data.local.EQ_BAND_FREQS_HZ
 import com.lastwave.app.data.local.applyListeningComfort
 import com.lastwave.app.data.local.EQ_MAX_GAIN_DB
+import com.lastwave.app.data.local.EQ_PREAMP_MAX_DB
+import com.lastwave.app.data.local.EQ_PREAMP_MIN_DB
 import com.lastwave.app.data.local.EqualizerPreferences
 import com.lastwave.app.data.local.EqualizerPresets
 import com.lastwave.app.data.local.EqualizerSettings
 import com.lastwave.app.data.local.SettingsPreferences
+import com.lastwave.app.playback.eq.ParametricEqNative
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.ln
@@ -27,20 +30,53 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** Internal abstraction over [ParametricEqNative] so JVM tests can assert exact publish calls. */
+internal interface ParametricEqPublisher {
+    val isAvailable: Boolean
+    fun publish(enabled: Boolean, preampDb: Float, filters: List<ParametricEqNative.NativeFilter>)
+}
+
+internal object NativeParametricEqPublisher : ParametricEqPublisher {
+    override val isAvailable: Boolean get() = ParametricEqNative.isAvailable
+    override fun publish(enabled: Boolean, preampDb: Float, filters: List<ParametricEqNative.NativeFilter>) {
+        ParametricEqNative.publish(enabled, preampDb, filters)
+    }
+}
+
+/** Internal seam for platform BassBoost/Virtualizer creation so JVM tests can verify gating. */
+internal interface PlatformFxFactory {
+    fun createBassBoost(priority: Int, sessionId: Int): BassBoost?
+    fun createVirtualizer(priority: Int, sessionId: Int): Virtualizer?
+}
+
+internal object AndroidPlatformFxFactory : PlatformFxFactory {
+    override fun createBassBoost(priority: Int, sessionId: Int): BassBoost? =
+        runCatching { BassBoost(priority, sessionId) }
+            .onFailure { Log.w("FallbackAudioFX", "BassBoost creation failed", it) }
+            .getOrNull()
+
+    override fun createVirtualizer(priority: Int, sessionId: Int): Virtualizer? =
+        runCatching { Virtualizer(priority, sessionId) }
+            .onFailure { Log.w("FallbackAudioFX", "Virtualizer creation failed", it) }
+            .getOrNull()
+}
+
 /**
  * Last-resort Android AudioFX layer for devices where native decoded-PCM DSP
  * cannot run. It is mutually exclusive with [NativeProcessingAudioSink]: the
- * platform effects are released whenever native Float32 processing is active,
- * preventing doubled EQ, gain, or limiting.
+ * platform effects (tone EQ, BassBoost, Virtualizer) are released whenever
+ * native Float32 processing is active, preventing doubled EQ, FX, gain, or
+ * limiting.
  *
- * Loudness normalization (ReplayGain tags via [LoudnessNormalizer]) and the
- * Dolby/spatial makeup gain are applied here as a uniform input gain ahead of
- * the limiter. Both are bypassed whenever bit-perfect or USB-exclusive output
- * is active. Per-track feed contract for the player (read-only, no player
- * restructuring required): on track change, call [setReplayGainFromFormat]
- * with the new track's ExoPlayer [Format] (or [setReplayGainTags] with tags
- * parsed from file metadata via [LoudnessNormalizer.parseFromMap]); when the
- * direct USB path takes over, call [setUsbExclusiveActive].
+ * EQ ownership contract:
+ * - Standard native playback: `DspProcessor::equalizerBands_` owns the 15-band
+ *   graphic EQ; `ParametricEqNative` belongs solely to AutoEQ/parametric EQ.
+ * - Platform fallback (`fallbackRequired == true`): platform `ToneEffect` owns
+ *   the 15-band EQ and platform `BassBoost`/`Virtualizer` own bass/surround.
+ * - Direct routes that bypass `DspProcessor` (non-converting USB exclusive /
+ *   internal direct): [ParametricEqNative] receives the 15-band graphic EQ
+ *   only while enabled, and stands down without clobbering AutoEQ if it never
+ *   owned the chain.
  */
 @Singleton
 class AudioEffectsEngine @Inject constructor(
@@ -51,11 +87,17 @@ class AudioEffectsEngine @Inject constructor(
     // the prefs binding; null simply leaves loudness normalization OFF.
     loudnessPrefs: LoudnessPrefs? = null,
 ) {
+    internal var eqPublisher: ParametricEqPublisher = NativeParametricEqPublisher
+    internal var platformFxFactory: PlatformFxFactory = AndroidPlatformFxFactory
+
     private val effectMutex = Mutex()
+    private val publishLock = Any()
     private val applyRequests = Channel<Unit>(Channel.CONFLATED)
 
     @Volatile private var requestedSessionId = C.AUDIO_SESSION_ID_UNSET
     @Volatile private var fallbackRequired = false
+    @Volatile private var directRouteEqReported = false
+    @Volatile private var directRouteEqActive = false
     @Volatile private var equalizerSettings = EqualizerSettings()
     @Volatile private var studioClarityEnabled = false
     @Volatile private var bitPerfectActive = false
@@ -66,6 +108,8 @@ class AudioEffectsEngine @Inject constructor(
     @Volatile private var replayGainTags: ReplayGainTags? = null
     @Volatile private var loudnessGainDb = 0f
     @Volatile private var spatialContent = false
+    /** True strictly while this engine actually published 15-band EQ to [ParametricEqNative]. */
+    @Volatile private var musicoletOwnsParametricEq = false
 
     private var attachedSessionId = C.AUDIO_SESSION_ID_UNSET
     private var toneEffect: ToneEffect? = null
@@ -80,8 +124,10 @@ class AudioEffectsEngine @Inject constructor(
         }
         applicationScope.launch(Dispatchers.Default) {
             equalizerPreferences.settings.collect { settings ->
-                equalizerSettings = settings
-                publishMusicoletEq(settings)
+                synchronized(publishLock) {
+                    equalizerSettings = settings
+                    publishMusicoletEqLocked(settings)
+                }
                 requestApply()
             }
         }
@@ -102,57 +148,90 @@ class AudioEffectsEngine @Inject constructor(
     }
 
     /**
-     * Publishes the Musicolet-style sheet (15 band gains + bass shelf) to the
-     * process-wide native parametric EQ, which the Float32 DSP chain and every
-     * direct route pick up. The old AutoEQ publisher keeps working: whichever
-     * feature the user last touched owns the chain. Only stands the chain down
-     * once the Musicolet EQ itself has been on in this session, so AutoEQ
-     * survives a settings re-read.
+     * True ONLY on non-bit-perfect direct routes where `DspProcessor` is
+     * bypassed AND platform fallback AudioFX is not active — otherwise
+     * publishing 15-band EQ to [ParametricEqNative] would double-apply the EQ
+     * or clobber AutoEQ.
      */
-    @Volatile private var musicoletEqEverOn = false
+    internal fun shouldPublishGraphicEqToParametric(): Boolean {
+        if (systemEffectsActive || fallbackRequired || bitPerfectActive) return false
+        return if (directRouteEqReported) directRouteEqActive else usbExclusiveActive
+    }
 
-    private fun publishMusicoletEq(settings: EqualizerSettings) {
-        val eqNative = com.lastwave.app.playback.eq.ParametricEqNative
-        if (!eqNative.isAvailable) return
-        val chainOn = settings.enabled || settings.bassEnabled
-        if (chainOn) musicoletEqEverOn = true
-        if (!settings.enabled && !musicoletEqEverOn) return
+    /**
+     * Publishes the 15-band graphic EQ to [ParametricEqNative] strictly when
+     * [shouldPublishGraphicEqToParametric] holds. Never writes while standard
+     * native `DspProcessor` or platform fallback owns the 15-band EQ, and
+     * never clears [ParametricEqNative] unless this engine actually owned it
+     * (preserving AutoEQ profiles across DataStore re-emissions).
+     */
+    internal fun publishMusicoletEq(settings: EqualizerSettings) {
+        synchronized(publishLock) {
+            publishMusicoletEqLocked(settings)
+        }
+    }
+
+    private fun publishMusicoletEqLocked(settings: EqualizerSettings) {
+        val publisher = eqPublisher
+        if (!publisher.isAvailable) return
+        val allowed = shouldPublishGraphicEqToParametric()
+        if (!allowed || !settings.enabled) {
+            if (musicoletOwnsParametricEq) {
+                musicoletOwnsParametricEq = false
+                publisher.publish(false, 0f, emptyList())
+            }
+            return
+        }
         val filters = buildList {
             EQ_BAND_FREQS_HZ.forEachIndexed { index, hz ->
                 val gain = settings.gainsDb.getOrElse(index) { 0f }
                 add(
-                    com.lastwave.app.playback.eq.ParametricEqNative.NativeFilter(
+                    ParametricEqNative.NativeFilter(
                         type = 0, // peaking
                         frequencyHz = hz.toFloat(),
-                        gainDb = gain,
+                        gainDb = if (gain.isFinite()) gain.coerceIn(-EQ_MAX_GAIN_DB, EQ_MAX_GAIN_DB) else 0f,
                         q = 2.15f,
-                        enabled = gain != 0f,
+                        enabled = gain.isFinite() && gain != 0f,
                     )
                 )
             }
         }
-        if (!settings.enabled && !settings.bassEnabled) {
-            eqNative.publish(false, 0f, emptyList())
-            return
-        }
-        val maxBoost = filters.maxOf { it.gainDb }
-        // Native soft-knee limiter owns clipping headroom now, so the
-        // static preamp cut only trims the loudest boost quarter.
-        val preamp = -(maxBoost * 0.25f).coerceIn(0f, 6f)
-        eqNative.publish(chainOn, preamp, filters)
+        val maxBoost = filters.maxOf { it.gainDb }.coerceAtLeast(0f)
+        val autoTrim = -(maxBoost * 0.25f).coerceIn(0f, 6f)
+        val eqPreamp = if (settings.eqPreampDb.isFinite()) {
+            settings.eqPreampDb.coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB)
+        } else 0f
+        val preamp = (eqPreamp + autoTrim).coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB)
+        musicoletOwnsParametricEq = true
+        publisher.publish(true, preamp, filters)
     }
 
     /**
-     * Applies an in-flight equalizer edit to the audible Musicolet chain
-     * immediately, without waiting for the DataStore write to round-trip.
-     * Band drags and preset taps land on the next audio block instead of
-     * after persistence. Never changes saved state.
+     * Applies an in-flight graphic-EQ preview on direct routes that bypass
+     * `DspProcessor`. No-op on standard native playback (where `NativeAudioEngine`
+     * owns preview directly) and on fallback AudioFX.
      */
     fun previewMusicoletEq(enabled: Boolean, gainsDb: FloatArray) {
-        val current = equalizerSettings
-        publishMusicoletEq(
-            current.copy(enabled = enabled, gainsDb = gainsDb.toList()),
-        )
+        synchronized(publishLock) {
+            val current = equalizerSettings
+            publishMusicoletEqLocked(
+                current.copy(enabled = enabled, gainsDb = gainsDb.toList()),
+            )
+        }
+    }
+
+    /** Notified by the sink when entering/leaving a direct route that bypasses `DspProcessor`. */
+    fun setDirectRouteEqActive(active: Boolean) {
+        synchronized(publishLock) {
+            val wasAllowed = shouldPublishGraphicEqToParametric()
+            val changed = !directRouteEqReported || directRouteEqActive != active
+            directRouteEqReported = true
+            if (!changed) return
+            directRouteEqActive = active
+            if (shouldPublishGraphicEqToParametric() != wasAllowed) {
+                publishMusicoletEqLocked(equalizerSettings)
+            }
+        }
     }
 
     /** Follows ExoPlayer whenever Android creates or replaces its audio session. */
@@ -164,30 +243,54 @@ class AudioEffectsEngine @Inject constructor(
 
     /** Enables AudioFX only after both native output tiers have failed. */
     fun setFallbackRequired(required: Boolean) {
-        if (fallbackRequired == required) return
-        fallbackRequired = required
+        synchronized(publishLock) {
+            if (fallbackRequired == required) return
+            val wasAllowed = shouldPublishGraphicEqToParametric()
+            fallbackRequired = required
+            if (shouldPublishGraphicEqToParametric() != wasAllowed) {
+                publishMusicoletEqLocked(equalizerSettings)
+            }
+        }
         requestApply()
     }
 
     /** Dynamically suppresses AudioFX when Bit-Perfect mode is active on a FLAC/Lossless track. */
     fun setBitPerfectActive(active: Boolean) {
-        if (bitPerfectActive == active) return
-        bitPerfectActive = active
+        synchronized(publishLock) {
+            if (bitPerfectActive == active) return
+            val wasAllowed = shouldPublishGraphicEqToParametric()
+            bitPerfectActive = active
+            if (shouldPublishGraphicEqToParametric() != wasAllowed) {
+                publishMusicoletEqLocked(equalizerSettings)
+            }
+        }
         requestApply()
     }
 
     /** System audio-effects mode: the session belongs to external EQ / OEM
      *  Dolby, so the fallback tone effect stands down to a flat feed. */
     fun setSystemEffectsActive(active: Boolean) {
-        if (systemEffectsActive == active) return
-        systemEffectsActive = active
+        synchronized(publishLock) {
+            if (systemEffectsActive == active) return
+            val wasAllowed = shouldPublishGraphicEqToParametric()
+            systemEffectsActive = active
+            if (shouldPublishGraphicEqToParametric() != wasAllowed) {
+                publishMusicoletEqLocked(equalizerSettings)
+            }
+        }
         requestApply()
     }
 
     /** Suppresses all processing (including loudness gain) while the direct USB path owns output. */
     fun setUsbExclusiveActive(active: Boolean) {
-        if (usbExclusiveActive == active) return
-        usbExclusiveActive = active
+        synchronized(publishLock) {
+            if (usbExclusiveActive == active) return
+            val wasAllowed = shouldPublishGraphicEqToParametric()
+            usbExclusiveActive = active
+            if (shouldPublishGraphicEqToParametric() != wasAllowed) {
+                publishMusicoletEqLocked(equalizerSettings)
+            }
+        }
         requestApply()
     }
 
@@ -214,13 +317,28 @@ class AudioEffectsEngine @Inject constructor(
 
     fun detach() {
         requestedSessionId = C.AUDIO_SESSION_ID_UNSET
-        fallbackRequired = false
+        synchronized(publishLock) {
+            val wasAllowed = shouldPublishGraphicEqToParametric()
+            fallbackRequired = false
+            directRouteEqReported = false
+            directRouteEqActive = false
+            if (shouldPublishGraphicEqToParametric() != wasAllowed || musicoletOwnsParametricEq) {
+                publishMusicoletEqLocked(equalizerSettings)
+            }
+        }
         requestApply()
     }
 
     private fun requestApply() {
         applyRequests.trySend(Unit)
     }
+
+    internal suspend fun applyNowForTest() {
+        effectMutex.withLock { applyInternal() }
+    }
+
+    internal fun currentEqualizerSettingsForTest(): EqualizerSettings =
+        synchronized(publishLock) { equalizerSettings }
 
     private fun applyInternal() {
         val targetSessionId = requestedSessionId
@@ -234,12 +352,16 @@ class AudioEffectsEngine @Inject constructor(
         }
 
         val userEqEnabled = equalizerSettings.enabled
+        val eqPreampDb = if (equalizerSettings.eqPreampDb.isFinite()) {
+            equalizerSettings.eqPreampDb.coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB)
+        } else 0f
         // Dolby/spatial decodes reach this path (multichannel skips the native
         // DSP) mastered around -18 LKFS, far below stereo masters. The makeup
         // is applied always, not only with normalization on.
         val outputGainDb = (
             (if (loudnessMode != LoudnessMode.OFF) loudnessGainDb else 0f) +
-                (if (spatialContent) SPATIAL_MAKEUP_GAIN_DB else 0f)
+                (if (spatialContent) SPATIAL_MAKEUP_GAIN_DB else 0f) +
+                eqPreampDb
             ).coerceIn(-LOUDNESS_GAIN_CLAMP_DB, LOUDNESS_GAIN_CLAMP_DB)
         // The platform tone stage is the last-resort fallback only; the native
         // DSP path carries the EQ itself when it is active.
@@ -250,10 +372,14 @@ class AudioEffectsEngine @Inject constructor(
             releaseToneInternal()
         }
 
-        // Musicolet-style bass boost and 3D surround ride on top of whichever
-        // output path is live (native DSP or the fallback tone stage), but
-        // never on bit-perfect, USB-exclusive or system-effects routes.
-        applyBassVirtualizerInternal()
+        // Platform BassBoost and Virtualizer are fallback-only too: when native
+        // DSP is active, Kotlin BassBoostStage/VirtualizerStage own those effects
+        // so they must never be stacked twice on the same audio session.
+        if (fallbackRequired) {
+            applyBassVirtualizerInternal()
+        } else {
+            releaseBassVirtualizerInternal()
+        }
     }
 
     private fun applyBassVirtualizerInternal() {
@@ -269,9 +395,7 @@ class AudioEffectsEngine @Inject constructor(
         if (equalizerSettings.bassEnabled) {
             var effect = bassEffect
             if (effect == null) {
-                effect = runCatching { BassBoost(EFFECT_PRIORITY, sessionId) }
-                    .onFailure { Log.w(TAG, "BassBoost creation failed", it) }
-                    .getOrNull()
+                effect = platformFxFactory.createBassBoost(EFFECT_PRIORITY, sessionId)
                 bassEffect = effect
             }
             effect?.let { boost ->
@@ -288,9 +412,7 @@ class AudioEffectsEngine @Inject constructor(
         if (equalizerSettings.virtualizerEnabled) {
             var effect = virtualizerEffect
             if (effect == null) {
-                effect = runCatching { Virtualizer(EFFECT_PRIORITY, sessionId) }
-                    .onFailure { Log.w(TAG, "Virtualizer creation failed", it) }
-                    .getOrNull()
+                effect = platformFxFactory.createVirtualizer(EFFECT_PRIORITY, sessionId)
                 virtualizerEffect = effect
             }
             effect?.let { virtualizer ->

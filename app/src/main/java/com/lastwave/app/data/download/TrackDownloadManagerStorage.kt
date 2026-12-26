@@ -351,7 +351,12 @@ internal fun TrackDownloadManager.writePublicCompanionFile(
      * file tags). Safe to run on every sync; no-ops when clean.
      */
 suspend fun TrackDownloadManager.repairCorruptedDownloadMetadata() = withContext(Dispatchers.IO) {
-        val all = runCatching { downloadedTrackDao.getAllList() }.getOrNull().orEmpty()
+        val all = try {
+            downloadedTrackDao.getAllList()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
         if (all.isEmpty()) return@withContext
         val corrupted = all.filter { ArtistHelper.isPlayCountOrStat(it.artist) }
         if (corrupted.isEmpty()) return@withContext
@@ -371,17 +376,20 @@ suspend fun TrackDownloadManager.repairCorruptedDownloadMetadata() = withContext
                 ?.value?.firstOrNull()
             if (dominant.isNullOrBlank()) continue
             val newKey = makeDownloadKey(corrupt.title, dominant)
-            val clash = runCatching { downloadedTrackDao.findByTrackKey(newKey) }.getOrNull()
+            val clash = try {
+                downloadedTrackDao.findByTrackKey(newKey)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                null
+            }
             try {
                 if (clash != null && clash.id != corrupt.id) {
                     // Good row already holds the correct key; drop the dupe.
-                    runCatching { downloadedTrackDao.delete(corrupt) }
+                    downloadedTrackDao.delete(corrupt)
                 } else {
-                    runCatching {
-                        downloadedTrackDao.insert(
-                            corrupt.copy(artist = dominant, trackKey = newKey),
-                        )
-                    }
+                    downloadedTrackDao.insert(
+                        corrupt.copy(artist = dominant, trackKey = newKey),
+                    )
                     // Best-effort file retag so external players / re-imports
                     // don't resurrect the counter string.
                     runCatching {
@@ -401,24 +409,34 @@ suspend fun TrackDownloadManager.repairCorruptedDownloadMetadata() = withContext
                     }
                 }
                 fixedOffline++
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
 
         // Network pass for leftovers (no dominant sibling, or Singles/blank album).
-        val remaining = runCatching { downloadedTrackDao.getAllList() }.getOrNull().orEmpty()
+        val remaining = try {
+            downloadedTrackDao.getAllList()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
             .filter { ArtistHelper.isPlayCountOrStat(it.artist) }
             .take(25)
         for (corrupt in remaining) {
             try {
                 val albumHint = corrupt.album.trim()
                     .takeUnless { ArtistHelper.isPlayCountOrStat(it) }.orEmpty()
-                val match = runCatching {
+                val match = try {
                     if (albumHint.isNotBlank()) {
                         innerTube.findBestMatchOrNull(corrupt.title, albumHint, prefetchStreams = false)
                     } else {
                         innerTube.findBestMatchOrNull(corrupt.title, "", prefetchStreams = false)
                     }
-                }.getOrNull() ?: continue
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    null
+                } ?: continue
                 val cleanArtist = match.artist.trim()
                     .takeUnless { ArtistHelper.isPlayCountOrStat(it) }
                     ?.takeIf { it.isNotBlank() } ?: continue
@@ -431,15 +449,18 @@ suspend fun TrackDownloadManager.repairCorruptedDownloadMetadata() = withContext
                     corrupt.title.lowercase().none { it in match.title.lowercase() }
                 ) continue
                 val newKey = makeDownloadKey(corrupt.title, cleanArtist)
-                val clash = runCatching { downloadedTrackDao.findByTrackKey(newKey) }.getOrNull()
+                val clash = try {
+                    downloadedTrackDao.findByTrackKey(newKey)
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    null
+                }
                 if (clash != null && clash.id != corrupt.id) {
-                    runCatching { downloadedTrackDao.delete(corrupt) }
+                    downloadedTrackDao.delete(corrupt)
                 } else {
-                    runCatching {
-                        downloadedTrackDao.insert(
-                            corrupt.copy(artist = cleanArtist, album = cleanAlbum, trackKey = newKey),
-                        )
-                    }
+                    downloadedTrackDao.insert(
+                        corrupt.copy(artist = cleanArtist, album = cleanAlbum, trackKey = newKey),
+                    )
                     runCatching {
                         val f = File(corrupt.filePath)
                         if (f.exists() && f.isFile) {
@@ -456,7 +477,9 @@ suspend fun TrackDownloadManager.repairCorruptedDownloadMetadata() = withContext
                         }
                     }
                 }
-            } catch (_: Exception) { }
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
     }
 
@@ -505,7 +528,12 @@ internal suspend fun TrackDownloadManager.restoreDownloadsAfterReinstallImpl(): 
                 }
             }
 
-            val existingEntities = runCatching { downloadedTrackDao.getAllList() }.getOrDefault(emptyList()).toMutableList()
+            val existingEntities = try {
+                downloadedTrackDao.getAllList()
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                emptyList()
+            }.toMutableList()
             val existingPaths = existingEntities.map { it.filePath }.toMutableSet()
             val existingUris = existingEntities.mapNotNull { it.mediaStoreUri }.toMutableSet()
             val existingKeys = existingEntities.map { it.trackKey }.toMutableSet()
@@ -526,6 +554,7 @@ internal suspend fun TrackDownloadManager.restoreDownloadsAfterReinstallImpl(): 
             val musicDirs = downloadSearchDirs(dirName).filter { it.exists() && it.isDirectory }
             val seenDirs = mutableSetOf<String>()
             for (musicDir in musicDirs) {
+                currentCoroutineContext().ensureActive()
                 if (!seenDirs.add(musicDir.absolutePath)) continue
                 val audioFiles = runCatching {
                     musicDir.walkTopDown().maxDepth(6)
@@ -543,6 +572,7 @@ internal suspend fun TrackDownloadManager.restoreDownloadsAfterReinstallImpl(): 
                 }.getOrNull().orEmpty()
 
                 for (file in audioFiles) {
+                    currentCoroutineContext().ensureActive()
                     if (file.absolutePath in existingPaths) continue
                     if (activeFiles.values.any { it.absolutePath == file.absolutePath }) continue
 
@@ -663,6 +693,7 @@ internal suspend fun TrackDownloadManager.restoreDownloadsAfterReinstallImpl(): 
                     } catch (oom: OutOfMemoryError) {
                         android.util.Log.e("TrackDownloadManager", "Skipping file after OOM: ${file.name}", oom)
                     } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
                         android.util.Log.e("TrackDownloadManager", "Failed to restore file: ${file.name}", e)
                     } finally {
                         runCatching { retriever.release() }
@@ -694,7 +725,7 @@ internal suspend fun TrackDownloadManager.restoreDownloadsAfterReinstallImpl(): 
                     selectionArgs = arrayOf("Music/$dirName%")
                 }
 
-                runCatching {
+                try {
                     context.contentResolver.query(
                         MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                         projection,
@@ -713,6 +744,7 @@ internal suspend fun TrackDownloadManager.restoreDownloadsAfterReinstallImpl(): 
                         val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
 
                         while (cursor.moveToNext()) {
+                            currentCoroutineContext().ensureActive()
                             val id = cursor.getLong(idCol)
                             val uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toString())
                             if (uri.toString() in existingUris) continue
@@ -797,6 +829,8 @@ internal suspend fun TrackDownloadManager.restoreDownloadsAfterReinstallImpl(): 
                             if (songId != null) existingSongIds.add(songId)
                         }
                     }
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                 }
             }
 
@@ -807,8 +841,16 @@ internal suspend fun TrackDownloadManager.restoreDownloadsAfterReinstallImpl(): 
     }
 
 internal suspend fun TrackDownloadManager.syncDownloadsFromStorageImpl() = withContext(Dispatchers.IO) {
-        runCatching { restoreDownloadsAfterReinstall() }
-        runCatching { repairCorruptedDownloadMetadata() }
+        try {
+            restoreDownloadsAfterReinstall()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+        }
+        try {
+            repairCorruptedDownloadMetadata()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+        }
         val existingEntities = downloadedTrackDao.getAllList().toMutableList()
         // Storage scans can discover new downloads, but must also reconcile
         // rows whose files were removed outside Nexora (for example in a
@@ -917,6 +959,7 @@ internal suspend fun TrackDownloadManager.syncDownloadsFromStorageImpl() = withC
                     // whole sync or kill the process — skip it.
                     android.util.Log.e("TrackDownloadManager", "Skipping file after OOM: ${file.name}", oom)
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     android.util.Log.e("TrackDownloadManager", "Failed to import file: ${file.name}", e)
                 } finally {
                     runCatching { retriever.release() }
@@ -947,7 +990,7 @@ internal suspend fun TrackDownloadManager.syncDownloadsFromStorageImpl() = withC
                 selectionArgs = arrayOf("Music/$dirName%")
             }
 
-            runCatching {
+            try {
                 context.contentResolver.query(
                     MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                     projection,
@@ -965,6 +1008,7 @@ internal suspend fun TrackDownloadManager.syncDownloadsFromStorageImpl() = withC
                     val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
 
                     while (cursor.moveToNext()) {
+                        currentCoroutineContext().ensureActive()
                         val id = cursor.getLong(idCol)
                         val uri = Uri.withAppendedPath(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id.toString())
                         if (uri.toString() in existingUris) continue
@@ -1014,11 +1058,13 @@ internal suspend fun TrackDownloadManager.syncDownloadsFromStorageImpl() = withC
                             isLossless = isFlac,
                             downloadedAtMillis = if (date > 0) date else System.currentTimeMillis(),
                         )
-                downloadedTrackDao.insert(entity)
+                        downloadedTrackDao.insert(entity)
                         existingUris.add(uri.toString())
                         existingKeys.add(trackKey)
                     }
                 }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
             }
         }
     }

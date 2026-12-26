@@ -10,12 +10,64 @@ import com.lastwave.app.data.local.db.SongPlayStatsDao
 import com.lastwave.app.data.local.db.SongPlayStatsEntity
 import com.lastwave.app.data.playlist.PlaylistRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** Scrubs secrets, auth headers, signed URLs, emails, and host IPs before logs leave the device. */
+internal object LogcatRedactor {
+    private val headerRegex = Regex(
+        """(?i)\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie|x-goog-api-key|x-api-key)(\s*[:=]\s*)([^\r\n]+)""",
+    )
+    private val authSchemeRegex = Regex(
+        """(?i)\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*""",
+    )
+    private val googleVideoUrlRegex = Regex(
+        """https?://[^\s"'<>]*googlevideo\.com[^\s"'<>?]*\?[^\s"'<>]+""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val querySecretRegex = Regex(
+        """(?i)\b(sig|signature|token|pot|access_token|refresh_token|id_token|api_key|apikey|key|auth|secret|password|session_key|sessionkey|sapisid|sapisidhash|hsid|ssid|apisid|sid|sp_dc|__secure-[a-z0-9_-]+)=([^&\s"'`,;)]+)""",
+    )
+    private val knownKeyPrefixRegex = Regex(
+        """\b(?:AIza[0-9A-Za-z_\-]{20,}|sk-(?:or-|proj-|ant-)?[0-9A-Za-z_\-]{16,}|gsk_[0-9A-Za-z_\-]{16,}|ghp_[0-9A-Za-z]{20,}|ya29\.[0-9A-Za-z_\-\.]+)\b""",
+    )
+    private val jsonSecretRegex = Regex(
+        """(?i)("?(?:api_?key|access_?token|refresh_?token|id_token|session_?key|client_?secret|password|cookie|authorization)"?\s*:\s*")([^"]+)(")""",
+    )
+    private val emailRegex = Regex(
+        """\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b""",
+    )
+    private val ipv4Regex = Regex(
+        """\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b""",
+    )
+    // Match compressed IPv6 (contains "::") or full/partial 4+ group IPv6 without touching HH:MM:SS timestamps.
+    private val ipv6Regex = Regex(
+        """(?<![A-Za-z0-9:])(?:(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,7}:|(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|(?:[0-9a-fA-F]{1,4}:){1,5}(?::[0-9a-fA-F]{1,4}){1,2}|(?:[0-9a-fA-F]{1,4}:){1,4}(?::[0-9a-fA-F]{1,4}){1,3}|(?:[0-9a-fA-F]{1,4}:){1,3}(?::[0-9a-fA-F]{1,4}){1,4}|(?:[0-9a-fA-F]{1,4}:){1,2}(?::[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(?::[0-9a-fA-F]{1,4}){1,6}|:(?::[0-9a-fA-F]{1,4}){1,7}|::(?:[fF]{4}(?::0{1,4})?:)?(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})(?![A-Za-z0-9:])""",
+    )
+
+    fun redact(raw: String): String {
+        if (raw.isEmpty()) return raw
+        return raw
+            .replace(headerRegex) { "${it.groupValues[1]}${it.groupValues[2]}[REDACTED]" }
+            .replace(authSchemeRegex) { "${it.groupValues[1]} [REDACTED]" }
+            .replace(googleVideoUrlRegex) { match ->
+                match.value.substringBefore('?') + "?[REDACTED]"
+            }
+            .replace(querySecretRegex) { "${it.groupValues[1]}=[REDACTED]" }
+            .replace(jsonSecretRegex) { "${it.groupValues[1]}[REDACTED]${it.groupValues[3]}" }
+            .replace(knownKeyPrefixRegex, "[REDACTED_KEY]")
+            .replace(emailRegex, "[REDACTED_EMAIL]")
+            .replace(ipv6Regex, "[REDACTED_IP]")
+            .replace(ipv4Regex, "[REDACTED_IP]")
+    }
+}
 
 /** A playlist the AI built from the listener's own library snapshot. */
 data class AiPlaylistSuggestion(
@@ -45,8 +97,8 @@ private data class AiTrackDto(
  * stats, downloaded songs and saved playlists are summarized into a compact
  * snapshot, the user's own AI provider fills in the intelligence, and the
  * result is applied through the app's normal repositories. Playback logs are
- * summarized for the diagnosis mode. Everything runs only when the user has
- * enabled the assistant and pasted their own API key.
+ * redacted and summarized for the diagnosis mode. Everything runs only when the
+ * user has enabled the assistant and pasted their own API key.
  */
 /** AI providers the app can talk to, and the key shapes that select them. */
 enum class AiProvider(val keyPrefix: String, val baseUrl: String, val defaultModel: String) {
@@ -77,6 +129,13 @@ class AiAssistantRepository @Inject constructor(
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
+    private suspend inline fun <T> suspendResult(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (error: Exception) {
+        currentCoroutineContext().ensureActive()
+        Result.failure(error)
+    }
+
     /** Routes to the right provider for the saved key, model defaulted per provider. */
     private suspend fun callModel(
         apiKey: String,
@@ -97,10 +156,11 @@ class AiAssistantRepository @Inject constructor(
 
     /** Free-form ask: "what should I listen to tonight?" and similar. */
     suspend fun ask(prompt: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching { usableSettings() }.mapCatching {
+        suspendResult {
+            val settings = usableSettings()
             callModel(
-                it.apiKey,
-                it.model,
+                settings.apiKey,
+                settings.model,
                 ASSISTANT_SYSTEM_PROMPT,
                 prompt,
             ).getOrThrow()
@@ -110,8 +170,10 @@ class AiAssistantRepository @Inject constructor(
     /** Builds a playlist from the library snapshot for a mood-style request. */
     suspend fun suggestPlaylist(userPrompt: String): Result<AiPlaylistSuggestion> =
         withContext(Dispatchers.IO) {
-            runCatching { usableSettings() }.mapCatching { settings ->
-                val snapshot = buildLibrarySnapshot()
+            suspendResult {
+                val settings = usableSettings()
+                val library = loadLibraryData()
+                val snapshot = formatLibrarySnapshot(library)
                 val prompt = buildString {
                     appendLine("Listener's music snapshot:")
                     appendLine(snapshot)
@@ -124,15 +186,16 @@ class AiAssistantRepository @Inject constructor(
                     PLAYLIST_SYSTEM_PROMPT,
                     prompt,
                 ).getOrThrow()
-                parseSuggestion(answer, libraryRefs())
+                parseSuggestion(answer, toTrackRefs(library))
             }
         }
 
-    /** Summarizes recent warning/error logs so playback problems make sense. */
+    /** Summarizes recent redacted warning/error logs so playback problems make sense. */
     suspend fun diagnosePlayback(): Result<String> = withContext(Dispatchers.IO) {
-        runCatching { usableSettings() }.mapCatching { settings ->
+        suspendResult {
+            val settings = usableSettings()
             val prompt = buildString {
-                appendLine("These are the last warning/error log lines from the listener's music player app.")
+                appendLine("These are the last redacted warning/error log lines from the listener's music player app.")
                 appendLine("Explain in plain language what is going wrong, list likely causes, and suggest what to try, as short bullet points.")
                 appendLine()
                 append(recentLogs())
@@ -153,7 +216,7 @@ class AiAssistantRepository @Inject constructor(
     /** Persists an AI playlist through the normal playlist pipeline. */
     suspend fun saveSuggestedPlaylist(suggestion: AiPlaylistSuggestion): Result<Long> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            suspendResult {
                 playlistRepository.save(
                     title = suggestion.name.ifBlank { "AI Playlist" },
                     subtitle = suggestion.subtitle,
@@ -173,33 +236,52 @@ class AiAssistantRepository @Inject constructor(
         return settings
     }
 
-    private suspend fun buildLibrarySnapshot(): String {
-        val stats: List<SongPlayStatsEntity> = runCatching { songPlayStatsDao.getAll() }
-            .getOrDefault(emptyList())
-        val downloads: List<DownloadedTrackEntity> = runCatching { downloadedTrackDao.getAllList() }
-            .getOrDefault(emptyList())
-        val playlistNames: List<String> = runCatching { playlistRepository.getAll().map { p -> p.title } }
-            .getOrDefault(emptyList())
+    private data class LibraryData(
+        val stats: List<SongPlayStatsEntity>,
+        val downloads: List<DownloadedTrackEntity>,
+        val playlistNames: List<String>,
+    )
 
-        return buildString {
-            appendLine("TOP_PLAYED (title | artist | playCount | listenedMinutes | oftenSkipped):")
-            stats.sortedByDescending { it.totalPlayTimeMs }.take(120).forEach { s ->
-                appendLine(
-                    "- ${s.title} | ${s.artist} | ${s.playCount} | ${s.totalPlayTimeMs / 60000L}" +
-                        if (s.skipCount > s.playCount) " | yes" else "",
-                )
-            }
-            appendLine("LOCAL_SONGS (title | artist | album):")
-            downloads.take(150).forEach { d ->
-                appendLine("- ${d.title} | ${d.artist} | ${d.album.ifBlank { "-" }}")
-            }
-            if (playlistNames.isNotEmpty()) {
-                appendLine("SAVED_PLAYLISTS: ${playlistNames.take(30).joinToString(", ")}")
-            }
+    private suspend fun loadLibraryData(): LibraryData {
+        val stats = try {
+            songPlayStatsDao.getAll()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
+        val downloads = try {
+            downloadedTrackDao.getAllList()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
+        val playlistNames = try {
+            playlistRepository.getAll().map { p -> p.title }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            emptyList()
+        }
+        return LibraryData(stats = stats, downloads = downloads, playlistNames = playlistNames)
+    }
+
+    private fun formatLibrarySnapshot(data: LibraryData): String = buildString {
+        appendLine("TOP_PLAYED (title | artist | playCount | listenedMinutes | oftenSkipped):")
+        data.stats.sortedByDescending { it.totalPlayTimeMs }.take(120).forEach { s ->
+            appendLine(
+                "- ${s.title} | ${s.artist} | ${s.playCount} | ${s.totalPlayTimeMs / 60000L}" +
+                    if (s.skipCount > s.playCount) " | yes" else "",
+            )
+        }
+        appendLine("LOCAL_SONGS (title | artist | album):")
+        data.downloads.take(150).forEach { d ->
+            appendLine("- ${d.title} | ${d.artist} | ${d.album.ifBlank { "-" }}")
+        }
+        if (data.playlistNames.isNotEmpty()) {
+            appendLine("SAVED_PLAYLISTS: ${data.playlistNames.take(30).joinToString(", ")}")
         }
     }
 
-    private fun parseSuggestion(answer: String, known: List<TrackRef>): AiPlaylistSuggestion {
+    internal fun parseSuggestion(answer: String, known: List<TrackRef>): AiPlaylistSuggestion {
         val cleaned = answer
             .replace("```json", "")
             .replace("```", "")
@@ -244,33 +326,69 @@ class AiAssistantRepository @Inject constructor(
         )
     }
 
-    private suspend fun libraryRefs(): List<TrackRef> {
-        val stats: List<SongPlayStatsEntity> = runCatching { songPlayStatsDao.getAll() }
-            .getOrDefault(emptyList())
-        val downloads: List<DownloadedTrackEntity> = runCatching { downloadedTrackDao.getAllList() }
-            .getOrDefault(emptyList())
-        return buildList {
-            for (s in stats) add(TrackRef(title = s.title, artist = s.artist, album = null))
-            for (d in downloads) {
-                add(TrackRef(title = d.title, artist = d.artist, album = d.album.takeIf { a -> a.isNotBlank() }))
-            }
+    private fun toTrackRefs(data: LibraryData): List<TrackRef> = buildList {
+        for (d in data.downloads) {
+            add(TrackRef(title = d.title, artist = d.artist, album = d.album.takeIf { a -> a.isNotBlank() }))
         }
+        for (s in data.stats) add(TrackRef(title = s.title, artist = s.artist, album = null))
     }
 
-    private data class TrackRef(val title: String, val artist: String, val album: String?)
+    internal data class TrackRef(val title: String, val artist: String, val album: String?)
 
     private fun norm(value: String): String =
         value.lowercase().trim().replace(Regex("\\s+"), " ")
 
-    private fun recentLogs(): String = runCatching {
-        val process = ProcessBuilder("logcat", "-d", "-t", "400").start()
-        val text = process.inputStream.bufferedReader().use { it.readText() }
-        process.waitFor()
-        text.takeLast(6000).ifBlank { "(no logs available)" }
-    }.getOrElse { "(no logs available: ${it.message ?: "unknown error"})" }
+    private fun recentLogs(): String {
+        var process: Process? = null
+        return try {
+            process = ProcessBuilder("logcat", "-d", "-t", "400")
+                .redirectErrorStream(true)
+                .start()
+            val output = StringBuffer()
+            val readerThread = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        for (line in lines) {
+                            synchronized(output) {
+                                output.append(line).append('\n')
+                                if (output.length > MAX_RAW_LOG_CHARS) {
+                                    output.delete(0, output.length - MAX_RAW_LOG_CHARS)
+                                }
+                            }
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val finished = process.waitFor(LOGCAT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroy()
+                if (process.isAlive) process.destroyForcibly()
+            }
+            readerThread.join(1_000L)
+            // Redact the full captured tail before truncating so boundary splits cannot leak secrets.
+            val raw = synchronized(output) { output.toString() }
+            val redacted = LogcatRedactor.redact(raw)
+            redacted.takeLast(MAX_SENT_LOG_CHARS).ifBlank { "(no logs available)" }
+        } catch (error: Exception) {
+            "(no logs available: ${error.javaClass.simpleName})"
+        } finally {
+            process?.let { proc ->
+                runCatching {
+                    proc.destroy()
+                    if (proc.isAlive) proc.destroyForcibly()
+                }
+            }
+        }
+    }
 
     private companion object {
         const val TAG = "AiAssistant"
+        const val LOGCAT_TIMEOUT_SECONDS = 5L
+        const val MAX_RAW_LOG_CHARS = 32_000
+        const val MAX_SENT_LOG_CHARS = 6_000
 
         val ASSISTANT_SYSTEM_PROMPT = """
             You are the built-in AI assistant of Nexora, an Android music player.

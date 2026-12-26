@@ -148,12 +148,13 @@ fun NexoraTheme(
             // wght axis above, and adjusting the requested weight would only
             // fake-bold it on top.
             val context = LocalContext.current
+            val baseConfig = androidx.compose.ui.platform.LocalConfiguration.current
             val defaultFontResolver = LocalFontFamilyResolver.current
-            val fontResolver = remember(context, themeState.useBoldFont, themeState.useCustomFont, defaultFontResolver) {
+            val fontResolver = remember(context, baseConfig, themeState.useBoldFont, themeState.useCustomFont, defaultFontResolver) {
                 if (themeState.useBoldFont && !themeState.useCustomFont &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 ) {
-                    val config = Configuration(context.resources.configuration).apply {
+                    val config = Configuration(baseConfig).apply {
                         fontWeightAdjustment = BOLD_FONT_BOOST.toInt()
                     }
                     createFontFamilyResolver(context.createConfigurationContext(config))

@@ -1,9 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="file" path="datastore/lastwave_prefs.preferences_pb" />
         <exclude domain="sharedpref" path="downloads_restore_prefs.xml" />
+        <exclude domain="sharedpref" path="download_history_hidden.xml" />
+        <exclude domain="sharedpref" path="nexora_ads.xml" />
+        <exclude domain="sharedpref" path="lastwave_search_history.xml" />
+        <exclude domain="sharedpref" path="diagnostics.xml" />
+        <exclude domain="sharedpref" path="innertubex_player_config.xml" />
+        <exclude domain="sharedpref" path="playlist_file_mirror.xml" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="file" path="datastore/lastwave_prefs.preferences_pb" />
         <exclude domain="sharedpref" path="downloads_restore_prefs.xml" />
+        <exclude domain="sharedpref" path="download_history_hidden.xml" />
+        <exclude domain="sharedpref" path="nexora_ads.xml" />
+        <exclude domain="sharedpref" path="lastwave_search_history.xml" />
+        <exclude domain="sharedpref" path="diagnostics.xml" />
+        <exclude domain="sharedpref" path="innertubex_player_config.xml" />
+        <exclude domain="sharedpref" path="playlist_file_mirror.xml" />
     </device-transfer>
 </data-extraction-rules>

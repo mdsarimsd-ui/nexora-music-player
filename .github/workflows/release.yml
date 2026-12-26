@@ -47,6 +47,13 @@ jobs:
       - name: Grant Gradle execute permission
         run: chmod +x gradlew
 
+      - name: Verify C++20 DSP tests, unit tests, and Lint before release
+        run: |
+          cmake -S app/src/test/cpp -B build/host-dsp-asan -DCMAKE_CXX_COMPILER=g++ -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Werror"
+          cmake --build build/host-dsp-asan -j4
+          ctest --test-dir build/host-dsp-asan --output-on-failure
+          ./gradlew :app:testDebugUnitTest :app:lintDebug --stacktrace
+
       - name: Build Android 10 Release APKs (compressed + raw)
         env:
           ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET }}
@@ -114,19 +121,6 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew assembleRelease -PminSdk=24 --stacktrace
-
-      - name: Sign Android 7 Legacy APK with Custom Key (Optional)
-        if: env.SIGNING_KEY != ''
-        uses: r0adkll/sign-android-release@v1
-        id: sign_app_legacy
-        with:
-          releaseDirectory: app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.SIGNING_KEY }}
-          alias: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
-          keyStorePassword: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
-          keyPassword: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        env:
-          BUILD_TOOLS_VERSION: "34.0.0"
 
       - name: Stage Android 7 Final APK
         run: |
@@ -208,7 +202,7 @@ jobs:
           fi
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ inputs.tag_name }}
           name: ${{ inputs.release_name }}

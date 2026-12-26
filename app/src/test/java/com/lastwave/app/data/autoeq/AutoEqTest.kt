@@ -165,13 +165,55 @@ class AutoEqTest {
     @Test
     fun presetCurvesHaveTheExpectedShape() {
         val bass = PeqPresets.byId("bass_boost")!!
-        assertThat(PeqMath.responseDb(bass.settings, 80.0)).isGreaterThan(2.0)
-        assertThat(PeqMath.responseDb(bass.settings, 4000.0)).isLessThan(0.5)
+        assertThat(PeqMath.filtersDb(bass.settings.filters, 80.0)).isGreaterThan(2.0)
+        assertThat(PeqMath.filtersDb(bass.settings.filters, 4000.0)).isLessThan(0.5)
+        assertThat(
+            PeqMath.responseDb(bass.settings, 80.0) - PeqMath.responseDb(bass.settings, 4000.0)
+        ).isGreaterThan(2.0)
 
         val flat = PeqPresets.byId("flat")!!
         assertThat(flat.settings.isFlat).isTrue()
 
         val vocal = PeqPresets.byId("vocal")!!
-        assertThat(PeqMath.responseDb(vocal.settings, 3000.0)).isGreaterThan(1.0)
+        assertThat(PeqMath.filtersDb(vocal.settings.filters, 3000.0)).isGreaterThan(1.0)
+        assertThat(
+            PeqMath.responseDb(vocal.settings, 3000.0) - PeqMath.responseDb(vocal.settings, 300.0)
+        ).isGreaterThan(2.0)
+    }
+
+    @Test
+    fun autoPreampCatchesHighQInterBinPeaksAcrossSampleRates() {
+        // 3172 Hz sits between 1/12-octave LOG_GRID bins (3164 / 3353 Hz) with Q = 10.
+        val filters = listOf(PeqFilter(PeqFilterType.PEAKING, 3172.0, 9.5, 10.0))
+        for (sr in doubleArrayOf(44_100.0, 48_000.0, 96_000.0, 192_000.0)) {
+            val preamp = PeqMath.autoPreampDb(filters, sampleRate = sr)
+            assertThat(preamp).isAtMost(-9.4)
+            assertThat(preamp).isWithin(0.15).of(-9.5)
+        }
+    }
+
+    @Test
+    fun parseHandlesMalformedPreampAndOverflowNumbersGracefully() {
+        val badPreamp = """
+            Preamp: not_a_number dB
+            Filter 1: ON PK Fc 1000 Hz Gain 3.0 dB Q 1.0
+        """.trimIndent()
+        val parsedBad = ParametricEqText.parse(badPreamp)!!
+        assertThat(parsedBad.preampDb).isEqualTo(0.0)
+        assertThat(parsedBad.filters).hasSize(1)
+
+        val overflowDigits = "9".repeat(400)
+        val overflowText = """
+            Preamp: +$overflowDigits dB
+            Filter 1: ON PK Fc $overflowDigits Hz Gain 2.0 dB Q 1.0
+            Filter 2: ON PK Fc 1000 Hz Gain -$overflowDigits dB Q $overflowDigits
+            Filter 3: ON PK Fc 500 Hz Gain 1.5 dB Q 0.70
+        """.trimIndent()
+        val parsedOverflow = ParametricEqText.parse(overflowText)!!
+        assertThat(parsedOverflow.preampDb).isEqualTo(0.0)
+        assertThat(parsedOverflow.filters).hasSize(2)
+        assertThat(parsedOverflow.filters[0].gainDb).isEqualTo(0.0)
+        assertThat(parsedOverflow.filters[0].q).isEqualTo(0.7071)
+        assertThat(parsedOverflow.filters[1].frequencyHz).isEqualTo(500.0)
     }
 }

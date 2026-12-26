@@ -2,6 +2,8 @@ package com.lastwave.app.data.spotify
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -94,6 +96,7 @@ class SpotifyAuthRepository @Inject constructor(
                     }
                 }
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.w(TAG, "Failed to fetch Spotify client token: ${e.message}")
             }
             cached
@@ -149,6 +152,7 @@ class SpotifyAuthRepository @Inject constructor(
                 Log.d(TAG, "Acquired fresh Spotify personal token (expires in ${(expiresMs - System.currentTimeMillis()) / 1000}s)")
                 accessToken
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.w(TAG, "Failed personal token handshake: ${e.message}")
                 cached
             }

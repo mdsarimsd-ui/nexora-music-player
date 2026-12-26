@@ -203,8 +203,16 @@ internal object TextMatch {
 
         if (cleanCandidate == normWanted) return true
 
+        val rawCandidateWithoutArtist = if (artist.isNotBlank()) {
+            val trimmed = candidateTitle.trim()
+            val trimmedArtist = artist.trim()
+            if (trimmedArtist.isNotEmpty() && trimmed.lowercase(Locale.ROOT).startsWith(trimmedArtist.lowercase(Locale.ROOT))) {
+                trimmed.drop(trimmedArtist.length).trim().removePrefix("-").trim()
+            } else trimmed
+        } else candidateTitle
+
         val baseWanted = normalize(baseTitle(wantedTitle))
-        val baseCandidate = normalize(baseTitle(cleanCandidate))
+        val baseCandidate = normalize(baseTitle(rawCandidateWithoutArtist))
         if (baseWanted.isNotBlank() && baseWanted == baseCandidate) return true
 
         val wantedTokens = tokens(wantedTitle)

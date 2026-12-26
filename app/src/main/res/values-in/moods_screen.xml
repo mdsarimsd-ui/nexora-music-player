@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Suasana &amp; genre</string>
+    <string name="moods_open_all">Jelajahi semua suasana dan genre</string>
+    <string name="moods_load_failed">Tidak dapat memuat halaman ini. Coba lagi.</string>
+    <string name="moods_empty">Belum ada apa pun di sini. Coba lagi nanti.</string>
+    <string name="moods_retry">Coba lagi</string>
+    <string name="moods_loading">Memuat suasana dan genre</string>
+</resources>

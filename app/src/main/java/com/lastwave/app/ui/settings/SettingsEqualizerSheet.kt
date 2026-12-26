@@ -295,6 +295,7 @@ internal fun EqualizerCurveGraph(
     val outlineVariant = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
     val gridColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f)
 
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -405,7 +406,7 @@ internal fun EqualizerCurveGraph(
                 )
                 if (hasBoostOrCut) {
                     drawCircle(
-                        color = Color.White,
+                        color = onPrimaryColor,
                         radius = 2.dp.toPx(),
                         center = p,
                     )
@@ -418,9 +419,9 @@ internal fun EqualizerCurveGraph(
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.End,
         ) {
-            Text("+12dB", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-            Text("0dB", fontSize = 9.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-            Text("-12dB", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+            Text("+8 dB", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text("0 dB", fontSize = 9.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+            Text("-8 dB", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
         }
     }
 }
@@ -437,6 +438,7 @@ internal fun EqualizerCurveGraph(
 internal fun EqualizerSheet(
     eq: EqualizerSettings,
     preampDb: Float = 0f,
+    onPreampPreview: (Float) -> Unit = {},
     onSetPreamp: (Float) -> Unit = {},
     onDismiss: () -> Unit,
     onSetEnabled: (Boolean) -> Unit,
@@ -530,16 +532,32 @@ internal fun EqualizerSheet(
                     }
                 }
 
-                TextButton(
-                    onClick = {
-                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.ContextClick)
-                        onPickPreset(EqualizerPresets.FLAT.name)
-                    },
-                    enabled = eq.enabled,
-                ) {
-                    Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.set_eq_reset), style = MaterialTheme.typography.labelMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.ContextClick)
+                            onOpenAutoEq()
+                        },
+                    ) {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Filled.Headphones,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.autoeq_title), style = MaterialTheme.typography.labelMedium)
+                    }
+                    TextButton(
+                        onClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.ContextClick)
+                            onPickPreset(EqualizerPresets.FLAT.name)
+                        },
+                        enabled = eq.enabled,
+                    ) {
+                        Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.set_eq_reset), style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 
@@ -615,9 +633,9 @@ internal fun EqualizerSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
                 )
-                var preampLocal by remember(preampDb) { mutableStateOf(preampDb) }
+                var preampLocal by remember(preampDb) { mutableStateOf(preampDb.coerceIn(-12f, 6f)) }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("Headroom" to -4f, "Off" to 0f, "Boost" to 2f).forEach { (label, db) ->
+                    listOf("Headroom" to -6f, "Subtle" to -3f, "Off" to 0f, "Boost" to 3f).forEach { (label, db) ->
                         val selected = kotlin.math.abs(preampLocal - db) < 0.05f
                         Surface(
                             shape = RoundedCornerShape(12.dp),
@@ -628,6 +646,7 @@ internal fun EqualizerSheet(
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
                                     preampLocal = db
+                                    onPreampPreview(db)
                                     onSetPreamp(db)
                                 },
                         ) {
@@ -652,16 +671,16 @@ internal fun EqualizerSheet(
                 }
                 var lastPreampApplied by remember { mutableStateOf<Float?>(null) }
                 Slider(
-                    value = preampLocal.coerceIn(-4f, 2f),
+                    value = preampLocal.coerceIn(-12f, 6f),
                     onValueChange = {
-                        preampLocal = (Math.round(it * 2f) / 2f)
+                        preampLocal = (Math.round(it * 2f) / 2f).coerceIn(-12f, 6f)
                         if (preampLocal != lastPreampApplied) {
                             lastPreampApplied = preampLocal
-                            onSetPreamp(preampLocal)
+                            onPreampPreview(preampLocal)
                         }
                     },
                     onValueChangeFinished = { onSetPreamp(preampLocal) },
-                    valueRange = -4f..2f,
+                    valueRange = -12f..6f,
                 )
                 Text(
                     "%.1f dB".format(preampLocal),
@@ -903,6 +922,14 @@ internal fun EqualizerSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    EqualizerCurveGraph(
+                        gains = gains,
+                        enabled = eq.enabled,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
 
                     Spacer(Modifier.height(10.dp))
 

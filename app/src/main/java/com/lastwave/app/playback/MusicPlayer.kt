@@ -15,20 +15,16 @@ import androidx.annotation.MainThread
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
-import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import com.lastwave.app.data.local.musicHapticsConfig
 import com.lastwave.app.ui.overlay.NotchPlayerService
-import com.lastwave.app.data.lyrics.LyricLine
-import com.lastwave.app.data.lyrics.LyricsResult
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import androidx.media3.datasource.DataSpec
@@ -40,11 +36,9 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.database.StandaloneDatabaseProvider
-import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Handler
 import android.os.Looper
-import androidx.core.content.ContextCompat
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -85,18 +79,15 @@ import com.lastwave.app.data.local.EqualizerPreferences
 import com.lastwave.app.data.local.SettingsPreferences
 import com.lastwave.app.data.local.db.DownloadedTrackEntity
 import com.lastwave.app.data.music.InnerTubeMusicApi
-import com.lastwave.app.data.music.ConfirmedUnplayableMediaException
 import com.lastwave.app.data.music.YouTubeAudioStream
 import com.lastwave.app.data.music.YouTubeMusicTrack
 import com.lastwave.app.data.music.YOUTUBE_WEB_USER_AGENT
 import com.lastwave.app.data.lossless.AddonTrackMatched
-import com.lastwave.app.data.lossless.LosslessAudioStream
 import com.lastwave.app.data.lossless.LosslessMusicApi
 import com.lastwave.app.data.network.NetworkMonitor
 import com.lastwave.app.data.playlist.PlaylistRepository
 import com.lastwave.app.data.plugin.ModuleDrmFactory
 import com.lastwave.app.data.plugin.SegmentedDashBridge
-import com.lastwave.app.data.plugin.stableCacheKey
 import com.lastwave.app.data.recommend.RecommendationRepository
 import com.lastwave.app.data.ytmusic.YtMusicAuthManager
 import com.lastwave.app.playback.resolve.MetadataLog
@@ -120,7 +111,6 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -145,12 +135,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import javax.inject.Inject
@@ -613,7 +600,7 @@ class MusicPlayer @Inject constructor(
                 .build()
         }.getOrNull()
     }
-    private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioFocusRequest: Any? = null
     /** True while a focus pause waits for GAIN to restore playback. */
     @Volatile private var focusPauseAwaitingRecovery = false
     /** Guard so pause() inside pauseForAudioFocus doesn't drop the restore flag. */
@@ -636,6 +623,9 @@ class MusicPlayer @Inject constructor(
     fun setSpatializationMode(mode: SpatializationMode) {
         spatializationMode = mode
         audioSinks.forEach { it.spatializer.mode = mode }
+        val bypassCrossfeed = mode != SpatializationMode.OFF
+        runCatching { nativeAudioEngine.get().setCrossfeedSpatialBypass(bypassCrossfeed) }
+        runCatching { secondaryNativeEngine?.setCrossfeedSpatialBypass(bypassCrossfeed) }
     }
 
     /** Movement path for 8D / 16D (Classic / Orbit / Figure 8). */
@@ -1822,6 +1812,7 @@ class MusicPlayer @Inject constructor(
                     virtualizer = VirtualizerStage(equalizerPreferences.settings, applicationScope),
                 ).also { createdSink ->
                     createdSink.hapticsAnalyzer = musicHapticsController.createAnalyzer().also(hapticTaps::add)
+                    createdSink.onDirectEqRouteChanged = effects::setDirectRouteEqActive
                     createdSink.onConfiguredFormat = { rateHz, _, _ ->
                         // The crossfade standby arms early and configures its
                         // sink while the OUTGOING track is still the live one.
@@ -1998,6 +1989,7 @@ class MusicPlayer @Inject constructor(
                     override fun onAudioInputFormatChanged(
                         eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
                         format: androidx.media3.common.Format,
+                        decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
                     ) {
                         // Crossfade standby or background players must NEVER publish format or rate to active state.
                         if (!handleAudioFocus || (activePlayer != null && this@apply !== activePlayer)) return
@@ -3498,17 +3490,28 @@ class MusicPlayer @Inject constructor(
     private fun requestMediaAudioFocus() {
         if (isCasting) return
         val manager = audioManager ?: return
-        val attributes = audioFocusAttributes ?: return
         val result = synchronized(audioFocusLock) {
-            val request = audioFocusRequest
-                ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(attributes)
-                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                    .setWillPauseWhenDucked(false)
-                    .build()
-                    .also { audioFocusRequest = it }
-            runCatching { manager.requestAudioFocus(request) }
-                .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attributes = audioFocusAttributes ?: return
+                val request = (audioFocusRequest as? AudioFocusRequest)
+                    ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(attributes)
+                        .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                        .setWillPauseWhenDucked(false)
+                        .build()
+                        .also { audioFocusRequest = it }
+                runCatching { manager.requestAudioFocus(request) }
+                    .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching {
+                    manager.requestAudioFocus(
+                        audioFocusChangeListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN,
+                    )
+                }.getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+            }
         }
         if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             android.util.Log.w("MusicPlayer", "Audio focus request refused ($result)")
@@ -3518,8 +3521,15 @@ class MusicPlayer @Inject constructor(
     private fun abandonMediaAudioFocus() {
         val manager = audioManager ?: return
         synchronized(audioFocusLock) {
-            runCatching {
-                audioFocusRequest?.let { request -> manager.abandonAudioFocusRequest(request) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching {
+                    (audioFocusRequest as? AudioFocusRequest)?.let { request ->
+                        manager.abandonAudioFocusRequest(request)
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching { manager.abandonAudioFocus(audioFocusChangeListener) }
             }
         }
     }

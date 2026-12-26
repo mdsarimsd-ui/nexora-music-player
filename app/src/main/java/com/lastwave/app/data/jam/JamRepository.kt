@@ -8,7 +8,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -112,16 +114,20 @@ class JamRepository @Inject constructor(
     private val _cooldownUntilMs = MutableStateFlow(0L)
     /** Wall-clock ms until which pause/skip are locked for you; 0 when free. */
     val cooldownUntilMs: StateFlow<Long> = _cooldownUntilMs.asStateFlow()
+    private val cooldownLock = Any()
+    @Volatile
     private var cooldownJob: Job? = null
 
     private fun startCooldown(untilMs: Long) {
         val wait = untilMs - System.currentTimeMillis()
         if (wait <= 0L) return
         _cooldownUntilMs.value = untilMs
-        cooldownJob?.cancel()
-        cooldownJob = scope.launch {
-            delay(wait + 100L)
-            if (_cooldownUntilMs.value == untilMs) _cooldownUntilMs.value = 0L
+        synchronized(cooldownLock) {
+            cooldownJob?.cancel()
+            cooldownJob = scope.launch {
+                delay(wait + 100L)
+                if (_cooldownUntilMs.value == untilMs) _cooldownUntilMs.value = 0L
+            }
         }
     }
 
@@ -143,6 +149,7 @@ class JamRepository @Inject constructor(
                 json.decodeFromString<RoomsResponse>(body).rooms.associate { it.code to it.participants }
             }
         } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             emptyMap()
         }
     }
@@ -154,9 +161,12 @@ class JamRepository @Inject constructor(
         _notice.value = null
     }
 
+    private val socketLock = Any()
+    @Volatile
     private var activeWebSocket: WebSocket? = null
     private var pendingAction: (() -> Unit)? = null
 
+    @Volatile
     var serverUrl: String = DEFAULT_JAM_SERVER_WS
 
     init {
@@ -295,58 +305,74 @@ class JamRepository @Inject constructor(
         }
     }
 
+    @Volatile
     private var pingJob: Job? = null
 
-    private fun startPingLoop() {
-        pingJob?.cancel()
-        pingJob = scope.launch {
-            while (isActive) {
-                delay(25_000L)
-                sendEnvelope(JamEnvelope(type = JamProtocolConstants.MSG_PING))
+    private fun startPingLoop(socket: WebSocket) {
+        synchronized(socketLock) {
+            if (activeWebSocket !== socket) return
+            pingJob?.cancel()
+            pingJob = scope.launch {
+                while (isActive) {
+                    delay(25_000L)
+                    if (activeWebSocket !== socket) break
+                    sendEnvelope(JamEnvelope(type = JamProtocolConstants.MSG_PING))
+                }
             }
         }
-    }
-
-    private fun stopPingLoop() {
-        pingJob?.cancel()
-        pingJob = null
     }
 
     private fun connectAndExecute(targetCode: String? = null, action: () -> Unit) {
         disconnect()
         _sessionState.value = JamSessionState.Connecting(targetCode)
-        pendingAction = action
-
+        val url = serverUrl
         val request = Request.Builder()
-            .url(serverUrl)
+            .url(url)
             .build()
 
-        activeWebSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                Log.d(TAG, "Jam WebSocket connected to $serverUrl")
-                startPingLoop()
-                pendingAction?.invoke()
-                pendingAction = null
-            }
+        synchronized(socketLock) {
+            pendingAction = action
+            activeWebSocket = okHttpClient.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val actionToRun = synchronized(socketLock) {
+                        if (activeWebSocket !== webSocket) return
+                        pendingAction.also { pendingAction = null }
+                    }
+                    Log.d(TAG, "Jam WebSocket connected to $url")
+                    startPingLoop(webSocket)
+                    actionToRun?.invoke()
+                }
 
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                handleIncomingMessage(text)
-            }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (activeWebSocket !== webSocket) return
+                    handleIncomingMessage(text)
+                }
 
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                Log.d(TAG, "Jam WebSocket closed: $code / $reason")
-                stopPingLoop()
-                activeWebSocket = null
-                _sessionState.value = JamSessionState.Disconnected
-            }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    synchronized(socketLock) {
+                        if (activeWebSocket !== webSocket) return
+                        activeWebSocket = null
+                        pendingAction = null
+                        pingJob?.cancel()
+                        pingJob = null
+                    }
+                    Log.d(TAG, "Jam WebSocket closed: $code / $reason")
+                    _sessionState.value = JamSessionState.Disconnected
+                }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.e(TAG, "Jam WebSocket error: ${t.message}", t)
-                stopPingLoop()
-                activeWebSocket = null
-                _sessionState.value = JamSessionState.Error(t.localizedMessage ?: "Connection failed")
-            }
-        })
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    synchronized(socketLock) {
+                        if (activeWebSocket !== webSocket) return
+                        activeWebSocket = null
+                        pendingAction = null
+                        pingJob?.cancel()
+                        pingJob = null
+                    }
+                    Log.e(TAG, "Jam WebSocket error: ${t.javaClass.simpleName}: ${t.message}")
+                    _sessionState.value = JamSessionState.Error(t.localizedMessage ?: "Connection failed")
+                }
+            })
+        }
     }
 
     private fun handleIncomingMessage(text: String) {
@@ -502,7 +528,7 @@ class JamRepository @Inject constructor(
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse message: $text", e)
+            Log.e(TAG, "Failed to parse Jam message (len=${text.length}): ${e.javaClass.simpleName}")
         }
     }
 
@@ -561,13 +587,22 @@ class JamRepository @Inject constructor(
     }
 
     private fun disconnect() {
-        stopPingLoop()
-        activeWebSocket?.close(1000, "Normal closure")
-        activeWebSocket = null
+        val socketToClose: WebSocket?
+        synchronized(socketLock) {
+            pingJob?.cancel()
+            pingJob = null
+            pendingAction = null
+            socketToClose = activeWebSocket
+            activeWebSocket = null
+        }
+        socketToClose?.close(1000, "Normal closure")
         _sessionState.value = JamSessionState.Disconnected
         _chatMessages.value = emptyList()
         _notice.value = null
         _cooldownUntilMs.value = 0L
-        cooldownJob?.cancel()
+        synchronized(cooldownLock) {
+            cooldownJob?.cancel()
+            cooldownJob = null
+        }
     }
 }

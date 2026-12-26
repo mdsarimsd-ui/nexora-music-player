@@ -14,7 +14,7 @@ android {
                 abiFilters.addAll(prop.split(",").map { it.trim() }.filter { it.isNotEmpty() })
             }
         }
-        externalNativeBuild { cmake { cppFlags("-fno-fast-math") } }
+        externalNativeBuild { cmake { cppFlags("-fno-fast-math"); arguments("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON") } }
     }
 
     buildTypes {

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -17,6 +18,8 @@ import javax.inject.Singleton
  *  the top end is air and sparkle. */
 val EQ_BAND_FREQS_HZ = intArrayOf(25, 40, 63, 100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 10000, 16000)
 const val EQ_MAX_GAIN_DB = 8f
+const val EQ_PREAMP_MIN_DB = -12f
+const val EQ_PREAMP_MAX_DB = 6f
 
 /**
  * Gentle always-on listening-fatigue taming, applied to the final EQ curve
@@ -129,6 +132,8 @@ data class EqualizerSettings(
     /** Musicolet-style 3D surround (virtualizer), on/off with 0-100 strength. */
     val virtualizerEnabled: Boolean = false,
     val virtualizerStrength: Int = 0,
+    /** Dedicated graphic-EQ preamp in dB (-12..+6 dB), independent of LoudnessMode. */
+    val eqPreampDb: Float = 0f,
 ) {
     fun isUserPreset(name: String): Boolean = userPresets.any { it.name.equals(name, ignoreCase = true) }
 }
@@ -175,6 +180,7 @@ class EqualizerPreferences @Inject constructor(
         val BASS_STRENGTH = intPreferencesKey("lw_eq_bass_strength")
         val VIRTUALIZER_ENABLED = booleanPreferencesKey("lw_eq_virtualizer_enabled")
         val VIRTUALIZER_STRENGTH = intPreferencesKey("lw_eq_virtualizer_strength")
+        val EQ_PREAMP_DB = floatPreferencesKey("lw_eq_preamp_db")
         /** The output device whose curve the global keys currently mirror. */
         val ACTIVE_DEVICE = stringPreferencesKey("lw_eq_active_device")
     }
@@ -199,6 +205,7 @@ class EqualizerPreferences @Inject constructor(
                 ?: EqualizerPresets.byName(resolvedName)?.gainsDb
                 ?: userPresets.firstOrNull { it.name == resolvedName }?.gainsDb
                 ?: EqualizerPresets.FLAT.gainsDb
+            val rawPreamp = p.readSafely(Keys.EQ_PREAMP_DB) ?: 0f
             EqualizerSettings(
                 enabled = p.readSafely(Keys.ENABLED) ?: false,
                 presetName = resolvedName,
@@ -208,11 +215,18 @@ class EqualizerPreferences @Inject constructor(
                 bassStrength = (p.readSafely(Keys.BASS_STRENGTH) ?: 0).coerceIn(0, 100),
                 virtualizerEnabled = p.readSafely(Keys.VIRTUALIZER_ENABLED) ?: false,
                 virtualizerStrength = (p.readSafely(Keys.VIRTUALIZER_STRENGTH) ?: 0).coerceIn(0, 100),
+                eqPreampDb = if (rawPreamp.isFinite()) rawPreamp.coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB) else 0f,
             )
         }
 
     suspend fun setEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.ENABLED] = enabled }
+    }
+
+    /** Sets the dedicated graphic-EQ preamp in dB (-12..+6 dB), independent of LoudnessMode. */
+    suspend fun setEqPreampDb(db: Float) {
+        val safeDb = if (db.isFinite()) db.coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB) else 0f
+        dataStore.edit { it[Keys.EQ_PREAMP_DB] = safeDb }
     }
 
     /** Musicolet-style bass boost: on/off plus strength 0-100%. */
@@ -340,6 +354,7 @@ class EqualizerPreferences @Inject constructor(
                 p[Keys.BASS_STRENGTH] = incoming.bassStrength
                 p[Keys.VIRTUALIZER_ENABLED] = incoming.virtualizerEnabled
                 p[Keys.VIRTUALIZER_STRENGTH] = incoming.virtualizerStrength
+                p[Keys.EQ_PREAMP_DB] = incoming.eqPreampDb
             }
             if (normalized == null) p.remove(Keys.ACTIVE_DEVICE) else p[Keys.ACTIVE_DEVICE] = normalized
         }
@@ -353,21 +368,27 @@ class EqualizerPreferences @Inject constructor(
         val bassStrength: Int,
         val virtualizerEnabled: Boolean,
         val virtualizerStrength: Int,
+        val eqPreampDb: Float = 0f,
     )
 
-    private fun snapshotSlot(p: Preferences): EqSlot = EqSlot(
-        enabled = p.readSafely(Keys.ENABLED) ?: false,
-        presetName = p.readSafely(Keys.PRESET_NAME),
-        gainsDb = decodeGains(p.readSafely(Keys.GAINS_DB)) ?: EqualizerPresets.FLAT.gainsDb,
-        bassEnabled = p.readSafely(Keys.BASS_ENABLED) ?: false,
-        bassStrength = (p.readSafely(Keys.BASS_STRENGTH) ?: 0).coerceIn(0, 100),
-        virtualizerEnabled = p.readSafely(Keys.VIRTUALIZER_ENABLED) ?: false,
-        virtualizerStrength = (p.readSafely(Keys.VIRTUALIZER_STRENGTH) ?: 0).coerceIn(0, 100),
-    )
+    private fun snapshotSlot(p: Preferences): EqSlot {
+        val rawPreamp = p.readSafely(Keys.EQ_PREAMP_DB) ?: 0f
+        return EqSlot(
+            enabled = p.readSafely(Keys.ENABLED) ?: false,
+            presetName = p.readSafely(Keys.PRESET_NAME),
+            gainsDb = decodeGains(p.readSafely(Keys.GAINS_DB)) ?: EqualizerPresets.FLAT.gainsDb,
+            bassEnabled = p.readSafely(Keys.BASS_ENABLED) ?: false,
+            bassStrength = (p.readSafely(Keys.BASS_STRENGTH) ?: 0).coerceIn(0, 100),
+            virtualizerEnabled = p.readSafely(Keys.VIRTUALIZER_ENABLED) ?: false,
+            virtualizerStrength = (p.readSafely(Keys.VIRTUALIZER_STRENGTH) ?: 0).coerceIn(0, 100),
+            eqPreampDb = if (rawPreamp.isFinite()) rawPreamp.coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB) else 0f,
+        )
+    }
 
     private fun readSlot(p: Preferences, deviceKey: String): EqSlot? =
         p.readSafely(slotStrKey(deviceKey, "gains"))?.let { raw ->
             val gains = decodeGains(raw) ?: return@let null
+            val rawPreamp = p.readSafely(slotFloatKey(deviceKey, "preamp_db")) ?: 0f
             EqSlot(
                 enabled = p.readSafely(slotBoolKey(deviceKey, "enabled")) == true,
                 presetName = p.readSafely(slotStrKey(deviceKey, "preset")),
@@ -376,6 +397,7 @@ class EqualizerPreferences @Inject constructor(
                 bassStrength = (p.readSafely(slotIntKey(deviceKey, "bass_strength")) ?: 0).coerceIn(0, 100),
                 virtualizerEnabled = p.readSafely(slotBoolKey(deviceKey, "virt_enabled")) == true,
                 virtualizerStrength = (p.readSafely(slotIntKey(deviceKey, "virt_strength")) ?: 0).coerceIn(0, 100),
+                eqPreampDb = if (rawPreamp.isFinite()) rawPreamp.coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB) else 0f,
             )
         }
 
@@ -387,6 +409,7 @@ class EqualizerPreferences @Inject constructor(
         p[slotIntKey(deviceKey, "bass_strength")] = slot.bassStrength
         p[slotBoolKey(deviceKey, "virt_enabled")] = slot.virtualizerEnabled
         p[slotIntKey(deviceKey, "virt_strength")] = slot.virtualizerStrength
+        p[slotFloatKey(deviceKey, "preamp_db")] = slot.eqPreampDb
     }
 
     /** Device names carry odd characters: sanitize them into a stable key. */
@@ -398,6 +421,7 @@ class EqualizerPreferences @Inject constructor(
     private fun slotStrKey(deviceKey: String, suffix: String) = stringPreferencesKey(slotKeyName(deviceKey, suffix))
     private fun slotBoolKey(deviceKey: String, suffix: String) = booleanPreferencesKey(slotKeyName(deviceKey, suffix))
     private fun slotIntKey(deviceKey: String, suffix: String) = intPreferencesKey(slotKeyName(deviceKey, suffix))
+    private fun slotFloatKey(deviceKey: String, suffix: String) = floatPreferencesKey(slotKeyName(deviceKey, suffix))
 
     private fun encodeGains(gains: List<Float>): String =
         gains.joinToString(",") { gain ->

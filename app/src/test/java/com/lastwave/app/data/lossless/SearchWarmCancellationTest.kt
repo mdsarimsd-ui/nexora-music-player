@@ -35,10 +35,14 @@ class SearchWarmCancellationTest {
         }
         val http = OkHttpClient()
         try {
-            val settings = mockk<SettingsPreferences>()
-            every { settings.httpAddons } returns MutableStateFlow(listOf(HttpAddonConfig(
+            val addons = listOf(HttpAddonConfig(
                 url = "${server.url}/a/test-token", enabled = true,
-            )))
+            ))
+            val settings = mockk<SettingsPreferences>()
+            every { settings.httpAddons } returns MutableStateFlow(addons)
+            every { settings.settings } returns MutableStateFlow(
+                com.lastwave.app.data.local.MiscSettings(httpAddons = addons),
+            )
             val native = mockk<NativeSecrets>()
             every { native.signAddonRequest(any(), any()) } returns null
             val api = LosslessMusicApi(http, mockk<ModuleManager>(), native, settings, mockk<HybridMediaServer>(relaxUnitFun = true))

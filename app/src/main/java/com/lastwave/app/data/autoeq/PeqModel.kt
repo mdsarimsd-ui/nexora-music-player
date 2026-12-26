@@ -84,9 +84,34 @@ object PeqMath {
     fun filtersDb(filters: List<PeqFilter>, frequency: Double, sampleRate: Double = DEFAULT_SAMPLE_RATE): Double =
         filters.sumOf { filterDb(it, frequency, sampleRate) }
 
-    /** AutoEQ's rule: negative preamp equal to the largest boost, rounded down to 0.1 dB. */
-    fun autoPreampDb(filters: List<PeqFilter>, grid: DoubleArray = LOG_GRID): Double {
-        val maxBoost = grid.maxOf { filtersDb(filters, it) }
+    /** AutoEQ's rule: negative preamp equal to the largest boost, rounded down to 0.1 dB.
+     *  When [grid] is omitted, evaluates 512 log-spaced frequencies across 20 Hz..0.49*SR
+     *  plus every enabled filter's exact center frequency so narrow high-Q peaks are never missed. */
+    fun autoPreampDb(
+        filters: List<PeqFilter>,
+        grid: DoubleArray? = null,
+        sampleRate: Double = DEFAULT_SAMPLE_RATE,
+    ): Double {
+        val maxBoost = if (grid != null) {
+            grid.maxOfOrNull { filtersDb(filters, it, sampleRate) } ?: 0.0
+        } else {
+            val nyquistGuard = (sampleRate * 0.49).coerceAtLeast(40.0)
+            val minF = 20.0
+            val ratio = nyquistGuard / minF
+            var peak = Double.NEGATIVE_INFINITY
+            for (i in 0 until AUTO_PREAMP_GRID_POINTS) {
+                val f = minF * ratio.pow(i.toDouble() / (AUTO_PREAMP_GRID_POINTS - 1))
+                val db = filtersDb(filters, f, sampleRate)
+                if (db > peak) peak = db
+            }
+            for (filter in filters) {
+                if (!filter.enabled) continue
+                val fc = filter.frequencyHz.coerceIn(minF, nyquistGuard)
+                val db = filtersDb(filters, fc, sampleRate)
+                if (db > peak) peak = db
+            }
+            if (peak.isFinite()) peak else 0.0
+        }
         if (maxBoost <= 0.0) return 0.0
         return -(kotlin.math.ceil(maxBoost * 10.0) / 10.0)
     }
@@ -151,6 +176,8 @@ object PeqMath {
         return doubleArrayOf(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
     }
 
+    private const val AUTO_PREAMP_GRID_POINTS = 512
+
     /** 1/12-octave grid, 20 Hz .. 20.48 kHz (same as the bundled target deltas). */
     val LOG_GRID: DoubleArray = DoubleArray(121) { 20.0 * 2.0.pow(it / 12.0) }
 
@@ -178,12 +205,14 @@ object ParametricEqText {
         var preamp = 0.0
         val filters = mutableListOf<PeqFilter>()
         for (line in text.lineSequence()) {
-            PREAMP.find(line)?.let { preamp = it.groupValues[1].toDouble() }
+            PREAMP.find(line)?.let { match ->
+                match.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }?.let { preamp = it }
+            }
             val match = FILTER.find(line) ?: continue
             val type = PeqFilterType.fromCode(match.groupValues[2]) ?: continue
-            val fc = match.groupValues[3].toDoubleOrNull() ?: continue
-            val gain = match.groupValues[4].toDoubleOrNull() ?: 0.0
-            val q = match.groupValues[5].toDoubleOrNull() ?: 0.7071
+            val fc = match.groupValues[3].toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val gain = match.groupValues[4].toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+            val q = match.groupValues[5].toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: 0.7071
             filters += PeqFilter(
                 type = type,
                 frequencyHz = fc,

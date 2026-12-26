@@ -16,7 +16,7 @@ import com.lastwave.app.data.podcast.PodcastProgressEntity
         PodcastProgressEntity::class,
     ],
     version = 15,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun artworkCacheDao(): ArtworkCacheDao

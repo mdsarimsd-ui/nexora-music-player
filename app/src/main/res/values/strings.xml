@@ -189,6 +189,12 @@
     <string name="settings_studio_clarity">Studio Master Clarity</string>
     <string name="settings_studio_clarity_on">Crystal-clear open sound • airy detail • deep clean separation</string>
     <string name="settings_studio_clarity_off">Original unshaped output</string>
+    <string name="settings_clarity_preset">Clarity Output Profile</string>
+    <string name="settings_clarity_bypass_sub">Suspend Clarity on multichannel / Dolby Atmos tracks</string>
+    <string name="settings_headphone_crossfeed">Headphone Crossfeed (BS2B)</string>
+    <string name="settings_headphone_crossfeed_on">Natural Bauer speaker-like soundstage (700 Hz / 4.5 dB)</string>
+    <string name="settings_headphone_crossfeed_off">Pure left/right channel separation</string>
+    <string name="settings_headphone_crossfeed_bypassed">Bypassed during Bit-Perfect / 8D-16D</string>
     <string name="settings_canvas_enabled">Animated Album Canvas</string>
     <string name="settings_canvas_enabled_sub">Stream motion artwork loops from Apple Music, Tidal and community</string>
     <string name="settings_canvas_full_bleed">Full Screen Artwork</string>

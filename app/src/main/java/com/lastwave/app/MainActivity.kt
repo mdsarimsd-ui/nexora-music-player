@@ -294,6 +294,7 @@ open class MainShellActivity : androidx.fragment.app.FragmentActivity() {
      * this activity while the session is plainly still alive.
      */
     override fun onDestroy() {
+        com.lastwave.app.ui.ads.AdGate.cancelPending(this)
         if (isFinishing) {
             com.lastwave.app.diagnostics.Diagnostics.markCleanShutdown(this)
         }

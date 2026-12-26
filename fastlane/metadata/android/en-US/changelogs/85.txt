@@ -1,0 +1,5 @@
+Nexora v5.7.38 — Audio, UI & Reliability Overhaul:
+• New C++20 BS2B headphone crossfeed (700 Hz / 4.5 dB) with automatic Bit-Perfect, 8D/16D spatial, and multichannel Atmos bypass
+• Expanded EQ preamp (-12 to +6 dB), live frequency curve graph and AutoEQ shortcut in the EQ sheet, plus Clarity profiles
+• Upgraded Media3 1.9.0 and 16 KB page-aligned FFmpeg decoder (1.9.0+1)
+• Liquid Glass player contrast & touch-target fixes, Room schema tests, and full 15-locale translation coverage

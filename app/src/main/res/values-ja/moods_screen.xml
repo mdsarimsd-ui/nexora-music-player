@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">ムード＆ジャンル</string>
+    <string name="moods_open_all">すべてのムードとジャンルを見る</string>
+    <string name="moods_load_failed">このページを読み込めませんでした。もう一度お試しください。</string>
+    <string name="moods_empty">現在ここには何もありません。後でもう一度お試しください。</string>
+    <string name="moods_retry">再試行</string>
+    <string name="moods_loading">ムードとジャンルを読み込み中</string>
+</resources>

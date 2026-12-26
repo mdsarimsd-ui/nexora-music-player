@@ -144,6 +144,7 @@ class GenresRepository @Inject constructor(
                 }
             normalizeStats(tags)
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             emptyList()
         }
     }
@@ -156,11 +157,16 @@ class GenresRepository @Inject constructor(
 
     /**
      * Personalized Genre Detail track list ("Your Tracks"): blends the user's
-     * own scrobbles and top tracks matching this genre with top tracks from
+     * own scrobbled tracks from their top / recent history with top tracks from
      * their favorite artists in this genre, complemented by genre top tracks.
      */
     suspend fun fetchGenreTracks(genre: String, page: Int): List<GeneratedTrack> {
-        val profile = try { tasteProfileProvider.get() } catch (_: Exception) { null }
+        val profile = try {
+            tasteProfileProvider.get()
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
         val targetTag = genre.lowercase().trim()
         val pool = mutableListOf<GeneratedTrack>()
 
@@ -185,6 +191,7 @@ class GenresRepository @Inject constructor(
                                 .map { it.lowercase() }
                             artistName to tags.any { it.contains(targetTag) || targetTag.contains(it) }
                         } catch (_: Exception) {
+                            currentCoroutineContext().ensureActive()
                             artistName to false
                         }
                     }
@@ -209,6 +216,7 @@ class GenresRepository @Inject constructor(
                             val d = call(mapOf("method" to "artist.gettoptracks", "artist" to artist, "limit" to "10"))
                             GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track")).toList()
                         } catch (_: Exception) {
+                            currentCoroutineContext().ensureActive()
                             emptyList()
                         }
                     }
@@ -220,7 +228,9 @@ class GenresRepository @Inject constructor(
         try {
             val d = call(mapOf("method" to "tag.gettoptracks", "tag" to genre, "limit" to "40", "page" to page.toString()))
             pool += GenerateJson.normalise(d["tracks"]?.jsonObject?.get("track"))
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+        }
 
         if (pool.isEmpty()) return emptyList()
 
@@ -266,7 +276,12 @@ class GenresRepository @Inject constructor(
      *  if filtering leaves too few. */
     suspend fun discoverMore(genre: String): List<GeneratedTrack> = coroutineScope {
         val pool = mutableListOf<GeneratedTrack>()
-        val profile = try { tasteProfileProvider.get() } catch (e: Exception) { null }
+        val profile = try {
+            tasteProfileProvider.get()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
 
         // 1. Tag top tracks across primary and secondary pages (100% verified genre tracks)
         val page1Deferred = async(Dispatchers.IO) {
@@ -274,6 +289,7 @@ class GenresRepository @Inject constructor(
                 val d = call(mapOf("method" to "tag.gettoptracks", "tag" to genre.trim(), "limit" to "50", "page" to "1"))
                 GenerateJson.normalise(d["tracks"]?.jsonObject?.get("track"))
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "discoverMore page 1 tag.gettoptracks miss", e)
                 emptyList()
             }
@@ -285,6 +301,7 @@ class GenresRepository @Inject constructor(
                 val d = call(mapOf("method" to "tag.gettoptracks", "tag" to genre.trim(), "limit" to "50", "page" to randomPage))
                 GenerateJson.normalise(d["tracks"]?.jsonObject?.get("track"))
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "discoverMore page 2 tag.gettoptracks miss", e)
                 emptyList()
             }
@@ -296,6 +313,7 @@ class GenresRepository @Inject constructor(
                 val d = call(mapOf("method" to "tag.gettopartists", "tag" to genre.trim(), "limit" to "25"))
                 GenerateJson.namesOf(d["topartists"]?.jsonObject?.get("artist"))
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 Log.d(TAG, "discoverMore tag.gettopartists miss", e)
                 emptyList()
             }
@@ -328,6 +346,7 @@ class GenresRepository @Inject constructor(
                     val d = call(mapOf("method" to "artist.gettoptracks", "artist" to artistName, "limit" to "6", "page" to page.toString()))
                     GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track"))
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     emptyList()
                 }
             }
@@ -366,14 +385,22 @@ class GenresRepository @Inject constructor(
      * source framing.
      */
     suspend fun explorePersonalizedGenre(genre: String, sourceBoostArtists: Set<String> = emptySet()): List<GeneratedTrack> = coroutineScope {
-        val profile = try { tasteProfileProvider.get() } catch (e: Exception) { null }
+        val profile = try {
+            tasteProfileProvider.get()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
         val pool = mutableListOf<GeneratedTrack>()
 
         try {
             val page = (1..6).random()
             val d = call(mapOf("method" to "tag.gettoptracks", "tag" to genre, "limit" to "50", "page" to page.toString()))
             pool += GenerateJson.normalise(d["tracks"]?.jsonObject?.get("track"))
-        } catch (e: Exception) { Log.d(TAG, "explorePersonalizedGenre tag.gettoptracks miss", e) }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.d(TAG, "explorePersonalizedGenre tag.gettoptracks miss", e)
+        }
 
         val knownArtists = (profile?.topArtistsRaw.orEmpty() +
             profile?.ytMusicFeedRaw.orEmpty().map { it.artist })
@@ -388,6 +415,7 @@ class GenresRepository @Inject constructor(
                     GenerateJson.namesOf(sim["similarartists"]?.jsonObject?.get("artist"))
                         .shuffled().take(2)
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(TAG, "explorePersonalizedGenre artist.getsimilar miss", e)
                     emptyList()
                 }
@@ -399,6 +427,7 @@ class GenresRepository @Inject constructor(
                     val d = call(mapOf("method" to "artist.gettoptracks", "artist" to artistName, "limit" to "6"))
                     GenerateJson.normalise(d["toptracks"]?.jsonObject?.get("track"))
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(TAG, "explorePersonalizedGenre similar-artist toptracks miss", e)
                     emptyList()
                 }

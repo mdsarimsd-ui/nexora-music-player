@@ -173,7 +173,7 @@ fun PodcastEpisodeRow(
                 }
             } else {
                 IconButton(onClick = onClick) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Icon(Icons.Filled.PlayArrow, contentDescription = androidx.compose.ui.res.stringResource(com.lastwave.app.R.string.pd_play))
                 }
             }
         },

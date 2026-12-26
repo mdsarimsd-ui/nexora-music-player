@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="moods_title">Ruh halleri ve türler</string>
+    <string name="moods_open_all">Tüm ruh hallerine ve türlere göz at</string>
+    <string name="moods_load_failed">Bu sayfa yüklenemedi. Tekrar deneyin.</string>
+    <string name="moods_empty">Şu anda burada hiçbir şey yok. Daha sonra tekrar deneyin.</string>
+    <string name="moods_retry">Tekrar dene</string>
+    <string name="moods_loading">Ruh halleri ve türler yükleniyor</string>
+</resources>

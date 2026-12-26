@@ -12,6 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -82,7 +84,12 @@ class DiscoverRepository @Inject constructor(
         generateRepository.filterRecommendationExclusions(tracks)
 
     private suspend fun refillQueue() = coroutineScope {
-        val profile = runCatching { tasteProfileProvider.get() }.getOrNull()
+        val profile = try {
+            tasteProfileProvider.get()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
         val jobs = mutableListOf<kotlinx.coroutines.Deferred<SourceBatch>>()
 
         val frontier = buildList {
@@ -116,6 +123,7 @@ class DiscoverRepository @Inject constructor(
                         source = "track:${seed.track.key}",
                     )
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(TAG, "refillQueue similar-tracks miss", e)
                     SourceBatch(emptyList(), seed.weight, "track:${seed.track.key}")
                 }
@@ -146,6 +154,7 @@ class DiscoverRepository @Inject constructor(
                         source = "artist:${normalizedArtist}",
                     )
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(TAG, "refillQueue similar-artists miss", e)
                     SourceBatch(emptyList(), weight, "artist:${normalizedArtist}")
                 }
@@ -170,6 +179,7 @@ class DiscoverRepository @Inject constructor(
                         source = "tag:$tag",
                     )
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(TAG, "refillQueue tag miss", e)
                     SourceBatch(emptyList(), 38, "tag:$tag")
                 }
@@ -187,6 +197,7 @@ class DiscoverRepository @Inject constructor(
                         source = "yt-new",
                     )
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     Log.d(TAG, "refillQueue yt-new tracks fetch failed", e)
                     SourceBatch(emptyList(), 94, "yt-new")
                 }
@@ -313,7 +324,9 @@ class DiscoverRepository @Inject constructor(
                 val fallbackMix = generateRepository.fetchLocalFallbackMix(count * 2)
                     .filterNot { it.key in shownKeys || it.key in queuedKeys }
                 queue.addAll(fallbackMix)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
 
         val batch = generateRepository.preferPlaylistFreshness(
@@ -353,7 +366,9 @@ class DiscoverRepository @Inject constructor(
                     generateRepository.fetchChartTracks(10),
                 )
                 queue.addAll(chartFallback)
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+            }
         }
         val savedPlaylistKeys = generateRepository.savedPlaylistTrackKeys()
         val freshPool = queue.filterNot { it.key in savedPlaylistKeys }

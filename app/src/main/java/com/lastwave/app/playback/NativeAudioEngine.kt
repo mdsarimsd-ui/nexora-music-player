@@ -22,6 +22,8 @@ package com.lastwave.app.playback
 
 import android.util.Log
 import com.lastwave.app.data.local.EQ_MAX_GAIN_DB
+import com.lastwave.app.data.local.EQ_PREAMP_MAX_DB
+import com.lastwave.app.data.local.EQ_PREAMP_MIN_DB
 import com.lastwave.app.data.local.applyListeningComfort
 import com.lastwave.app.data.local.EqualizerPreferences
 import com.lastwave.app.data.local.SettingsPreferences
@@ -95,8 +97,17 @@ class NativeAudioEngine @Inject constructor(
                     .collect { if (!systemFlattened) setClarityAtmosBypass(it) }
             }
             applicationScope.launch(Dispatchers.Default) {
+                settingsPreferences.settings
+                    .map { it.isHeadphoneCrossfeedEnabled }
+                    .distinctUntilChanged()
+                    .collect { if (!systemFlattened) setCrossfeedEnabled(it) }
+            }
+            applicationScope.launch(Dispatchers.Default) {
                 equalizerPreferences.settings.collect { settings ->
-                    if (!systemFlattened) setEqualizer(settings.enabled, settings.gainsDb.toFloatArray())
+                    if (!systemFlattened) {
+                        setEqualizer(settings.enabled, settings.gainsDb.toFloatArray())
+                        setEqualizerPreampDb(settings.eqPreampDb)
+                    }
                 }
             }
         }
@@ -166,6 +177,14 @@ class NativeAudioEngine @Inject constructor(
         withHandle(Unit) { nativeSetEqualizer(it, enabled, shapedGains) }
     }
 
+    /** Sets the dedicated 15-band EQ preamp in dB (-12..+6 dB), independent of LoudnessMode.
+     *  Dropped while [systemFlattened] — external effects own the feed. */
+    fun setEqualizerPreampDb(db: Float) {
+        if (systemFlattened) return
+        val safeDb = if (db.isFinite()) db.coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB) else 0f
+        withHandle(Unit) { nativeSetEqualizerPreampDb(it, safeDb) }
+    }
+
     /**
      * Clarity wet/dry mix in 0..1. Defaults to 1.0, which reproduces the
      * shipping curve sample-exactly; lower values blend toward dry.
@@ -200,6 +219,17 @@ class NativeAudioEngine @Inject constructor(
     fun setClarityAtmosBypass(bypass: Boolean) {
         if (systemFlattened) return
         withHandle(Unit) { nativeSetClarityAtmosBypass(it, bypass) }
+    }
+
+    /** Enables or disables the Bauer BS2B headphone crossfeed (700 Hz / 4.5 dB). */
+    fun setCrossfeedEnabled(enabled: Boolean) {
+        if (systemFlattened) return
+        withHandle(Unit) { nativeSetCrossfeedEnabled(it, enabled) }
+    }
+
+    /** Automatically bypasses BS2B crossfeed while 8D/16D or multichannel spatial audio is active. */
+    fun setCrossfeedSpatialBypass(bypass: Boolean) {
+        withHandle(Unit) { nativeSetCrossfeedSpatialBypass(it, bypass) }
     }
 
     internal fun configureMediaProcessor(
@@ -401,6 +431,7 @@ class NativeAudioEngine @Inject constructor(
     private external fun nativeSetBitPerfect(handle: Long, enabled: Boolean)
     private external fun nativeIsBitPerfect(handle: Long): Boolean
     private external fun nativeSetEqualizer(handle: Long, enabled: Boolean, gainsDb: FloatArray)
+    private external fun nativeSetEqualizerPreampDb(handle: Long, preampDb: Float)
     private external fun nativeSetClarityWet(handle: Long, wet: Float)
     private external fun nativeSetClarityTrims(handle: Long, trimsDb: FloatArray)
     private external fun nativeSetClarityPreset(handle: Long, preset: Int)
@@ -446,6 +477,8 @@ class NativeAudioEngine @Inject constructor(
         inputChannelCount: Int,
     ): Int
     private external fun nativeFlushResampler(handle: Long)
+    private external fun nativeSetCrossfeedEnabled(handle: Long, enabled: Boolean)
+    private external fun nativeSetCrossfeedSpatialBypass(handle: Long, bypass: Boolean)
     private external fun nativeOutputSampleRate(handle: Long): Int
     private external fun nativeRequestedSampleRate(handle: Long): Int
     private external fun nativeBufferedFrames(handle: Long): Long

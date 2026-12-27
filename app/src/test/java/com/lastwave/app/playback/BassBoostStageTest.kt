@@ -136,4 +136,47 @@ class BassBoostStageTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun hot808BassHeadroomDampPreventsMudAndMidrangeDistortion() = runBlocking {
+        val sr = 48_000
+        val chunkFrames = 480
+        val numChunks = 100 // 1.0 s full-scale 808 + synth lead
+        val flow = MutableStateFlow(EqualizerSettings(bassEnabled = true, bassStrength = 100))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val stage = BassBoostStage(flow, scope)
+            var steadyPeak = 0f
+            val steadyMidSamples = ArrayList<Float>(chunkFrames * 40)
+            var sampleIdx = 0
+            repeat(numChunks) { chunk ->
+                val buf = allocateStereoFloatBuffer(chunkFrames)
+                for (i in 0 until chunkFrames) {
+                    val t = (sampleIdx + i).toDouble() / sr
+                    val x = (0.78 * sin(2.0 * PI * 50.0 * t) + 0.18 * sin(2.0 * PI * 2400.0 * t)).toFloat()
+                    buf.putFloat(i * 8, x)
+                    buf.putFloat(i * 8 + 4, x)
+                }
+                stage.process(buf, 2, sr)
+                if (chunk >= 60) {
+                    for (i in 0 until chunkFrames) {
+                        val l = buf.getFloat(i * 8)
+                        steadyPeak = maxOf(steadyPeak, abs(l))
+                        steadyMidSamples.add(l)
+                    }
+                }
+                sampleIdx += chunkFrames
+            }
+
+            val arr = steadyMidSamples.toFloatArray()
+            val imLower = goertzelMagnitude(arr, sr, 2350.0)
+            val imUpper = goertzelMagnitude(arr, sr, 2450.0)
+            // Overload damping restrains sub-bass boost instead of slamming 1.5x+ into clippers.
+            assertThat(steadyPeak).isLessThan(1.22f)
+            assertThat(imLower).isLessThan(0.002)
+            assertThat(imUpper).isLessThan(0.002)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

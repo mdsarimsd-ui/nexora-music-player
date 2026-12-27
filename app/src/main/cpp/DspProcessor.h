@@ -210,6 +210,7 @@ private:
     float equalizerMaximumBoostDb_{0.0F};
     float limiterGain_{1.0F};
     float equalizerGainSmoothing_{0.1F};
+    float limiterAttack_{0.04F};
     float limiterRelease_{0.001F};
     // One-pole DC blocker (10 Hz). Removes stream DC offset so peaks keep the
     // full symmetric headroom; transparent for DC-free program material.

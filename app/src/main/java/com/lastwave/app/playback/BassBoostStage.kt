@@ -72,9 +72,11 @@ class BassBoostStage(
 
     private var fastEnv = 0f
     private var slowEnv = 0f
+    private var bassHeadroomEnv = 0f
     private var punch = 0f
     private var fastDecay = 0.9965f
     private var slowRise = 0.00008f
+    private var headroomDecay = 0.9998f
 
     init {
         scope.launch {
@@ -90,13 +92,14 @@ class BassBoostStage(
         x1R = 0f; x2R = 0f; y1R = 0f; y2R = 0f
         lpX1 = 0f; lpX2 = 0f; lpY1 = 0f; lpY2 = 0f
         dcPrevIn = 0f; dcPrevOut = 0f; harmLpState = 0f
-        fastEnv = 0f; slowEnv = 0f; punch = 0f
+        fastEnv = 0f; slowEnv = 0f; bassHeadroomEnv = 0f; punch = 0f
     }
 
     private fun configureSampleRate(sr: Int) {
         sampleRateHz = sr
         fastDecay = Math.exp(-1.0 / (0.008 * sr)).toFloat()
         slowRise = (1.0 / (0.250 * sr)).toFloat()
+        headroomDecay = Math.exp(-1.0 / (0.180 * sr)).toFloat()
         dcCoef = Math.exp(-2.0 * Math.PI * HARMONIC_DC_BLOCK_HZ / sr).toFloat()
         harmLpAlpha = (1.0 - Math.exp(-2.0 * Math.PI * HARMONIC_LP_HZ / sr)).toFloat()
 
@@ -143,7 +146,9 @@ class BassBoostStage(
         } else {
             smoothedStrength = goalStrength
         }
-        val targetGainDb = smoothedStrength * MAX_SHELF_GAIN_DB
+        // Taper shelf gain smoothly when sub-bass is already booming (e.g. 0 dBFS 808s/phonk).
+        val shelfOverloadScale = (0.48f / maxOf(0.48f, bassHeadroomEnv)).coerceIn(0.45f, 1.0f)
+        val targetGainDb = smoothedStrength * MAX_SHELF_GAIN_DB * shelfOverloadScale
         if (kotlin.math.abs(targetGainDb - appliedGainDb) > 0.02f) {
             appliedGainDb += (targetGainDb - appliedGainDb) * rampAlpha
             rebuildCoefficients(appliedGainDb)
@@ -153,7 +158,7 @@ class BassBoostStage(
 
         val active = smoothedStrength > 0.002f || appliedGainDb > 0.02f || targetStrength > 0.002f
         if (!active) {
-            if (fastEnv != 0f || slowEnv != 0f || y1L != 0f || y1R != 0f) reset()
+            if (fastEnv != 0f || slowEnv != 0f || bassHeadroomEnv != 0f || y1L != 0f || y1R != 0f) reset()
             return
         }
 
@@ -185,12 +190,23 @@ class BassBoostStage(
                     val absLow = kotlin.math.abs(bandLow)
                     fastEnv = if (absLow > fastEnv) absLow else absLow + (fastEnv - absLow) * fastDecay
                     slowEnv += (fastEnv - slowEnv) * slowRise
+                    bassHeadroomEnv = if (absLow > bassHeadroomEnv) {
+                        absLow
+                    } else {
+                        absLow + (bassHeadroomEnv - absLow) * headroomDecay
+                    }
+                    val overloadDamp = if (bassHeadroomEnv > 0.48f) {
+                        (0.48f / bassHeadroomEnv).coerceIn(0.25f, 1.0f)
+                    } else {
+                        1f
+                    }
                     val onset = (fastEnv - slowEnv).coerceAtLeast(0f) / (slowEnv + 0.04f)
                     punch += ((onset.coerceAtMost(1.0f) * 0.45f) - punch) * 0.10f
-                    val punchAdd = bandLow * (punch * punchScale)
+                    val punchAdd = bandLow * (punch * punchScale * overloadDamp)
 
-                    // Asymmetric virtual-bass harmonic from sub-120 Hz only, DC-blocked & band-limited.
-                    val rawHarm = bandLow * absLow * harmAmount
+                    // Soft-bounded asymmetric harmonic strictly from sub-120 Hz, DC-blocked & band-limited.
+                    val boundedLow = bandLow / (1f + absLow * 1.6f)
+                    val rawHarm = boundedLow * absLow * (harmAmount * overloadDamp)
                     val dcFreeHarm = rawHarm - dcPrevIn + dcCoef * dcPrevOut
                     dcPrevIn = rawHarm
                     dcPrevOut = dcFreeHarm
@@ -213,11 +229,22 @@ class BassBoostStage(
                     val absLow = kotlin.math.abs(bandLow)
                     fastEnv = if (absLow > fastEnv) absLow else absLow + (fastEnv - absLow) * fastDecay
                     slowEnv += (fastEnv - slowEnv) * slowRise
+                    bassHeadroomEnv = if (absLow > bassHeadroomEnv) {
+                        absLow
+                    } else {
+                        absLow + (bassHeadroomEnv - absLow) * headroomDecay
+                    }
+                    val overloadDamp = if (bassHeadroomEnv > 0.48f) {
+                        (0.48f / bassHeadroomEnv).coerceIn(0.25f, 1.0f)
+                    } else {
+                        1f
+                    }
                     val onset = (fastEnv - slowEnv).coerceAtLeast(0f) / (slowEnv + 0.04f)
                     punch += ((onset.coerceAtMost(1.0f) * 0.45f) - punch) * 0.10f
-                    val punchAdd = bandLow * (punch * punchScale)
+                    val punchAdd = bandLow * (punch * punchScale * overloadDamp)
 
-                    val rawHarm = bandLow * absLow * harmAmount
+                    val boundedLow = bandLow / (1f + absLow * 1.6f)
+                    val rawHarm = boundedLow * absLow * (harmAmount * overloadDamp)
                     val dcFreeHarm = rawHarm - dcPrevIn + dcCoef * dcPrevOut
                     dcPrevIn = rawHarm
                     dcPrevOut = dcFreeHarm

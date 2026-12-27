@@ -208,9 +208,9 @@ class VirtualizerStage(
 
     private fun softLimit(x: Float): Float {
         val a = if (x >= 0f) x else -x
-        if (a <= 0.94f) return x
-        val excess = a - 0.94f
-        val limited = 0.94f + 0.06f * tanh((excess / 0.06f).toDouble()).toFloat()
+        if (a <= 0.985f) return x
+        val excess = a - 0.985f
+        val limited = 0.985f + 0.015f * tanh((excess / 0.015f).toDouble()).toFloat()
         return if (x >= 0f) limited else -limited
     }
 

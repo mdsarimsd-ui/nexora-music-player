@@ -58,7 +58,7 @@ class OutputBufferSizing : DefaultAudioSink.AudioTrackBufferSizeProvider {
         maxAudioTrackPlaybackSpeed: Double,
     ): Int = DefaultAudioSink.AudioTrackBufferSizeProvider.DEFAULT.getBufferSizeInBytes(
         minBufferSizeInBytes, encoding, outputMode, pcmFrameSize, sampleRate, bitrate,
-        speedHeadroom ?: maxAudioTrackPlaybackSpeed,
+        (speedHeadroom ?: maxAudioTrackPlaybackSpeed).coerceAtLeast(1.6),
     )
 }
 
@@ -188,6 +188,10 @@ class NativeProcessingAudioSink(
     private val directEq = com.lastwave.app.playback.eq.DirectPcmEq()
     /** Buffer already equalised: Media3 retries the same object until consumed. */
     private var directEqBuffer: ByteBuffer? = null
+    private var outputLimiterGain = 1f
+    private var outputLimiterRate = 0
+    private var outputLimiterAttack = 0.04f
+    private var outputLimiterRelease = 0.00025f
     /**
      * Decoder output buffers are read-only, and on some devices the memory is
      * write-protected too: equalising one in place crashed with SIGSEGV. Such a
@@ -951,34 +955,81 @@ class NativeProcessingAudioSink(
         autoMixTaps.kicks.process(output, outputChannelCount, processor.nativeOutputSampleRate, mediaUs)
         autoMixTaps.eq.process(output, outputChannelCount, processor.nativeOutputSampleRate, mediaUs)
         autoMixTaps.level.process(output, outputChannelCount, processor.nativeOutputSampleRate)
-        softLimit(output)
+        applyEnvelopeLimiter(output, outputChannelCount, processor.nativeOutputSampleRate)
     }
 
     /**
-     * Final soft-knee limiter at the very end of the DSP chain. Boost stages
-     * no longer clamp internally, so peaks that exceed full scale are bent
-     * here instead of being hard-clipped by the DAC, which was the harsh
-     * crackle on every kick when bass or EQ boosts were on.
+     * Smooth linked-stereo peak-envelope limiter at the end of the DSP chain.
+     * Riding stereo gain smoothly over ~0.8 ms attack / ~85 ms release keeps loud
+     * 808/phonk bass kicks clean and undistorted without the 100 Hz vocal/synth
+     * chopping caused by stateless waveshaping, while a >= 0.965 soft catch
+     * guarantees zero 0 dBFS DAC hard-clipping on sub-millisecond transients.
      */
-    private fun softLimit(output: ByteBuffer) {
+    private fun applyEnvelopeLimiter(output: ByteBuffer, channelCount: Int, sampleRateHz: Int) {
+        if (channelCount <= 0 || sampleRateHz <= 0) return
+        if (sampleRateHz != outputLimiterRate) {
+            outputLimiterRate = sampleRateHz
+            outputLimiterAttack = (1.0 - kotlin.math.exp(-1.0 / (0.0008 * sampleRateHz)))
+                .toFloat().coerceIn(0.005f, 1.0f)
+            outputLimiterRelease = (1.0 - kotlin.math.exp(-1.0 / (0.085 * sampleRateHz)))
+                .toFloat().coerceIn(0.00005f, 0.1f)
+        }
         val originalOrder = output.order()
         output.order(ByteOrder.LITTLE_ENDIAN)
         try {
             var p = output.position()
             val limit = output.limit()
-            while (p + Float.SIZE_BYTES <= limit) {
-                val x = output.getFloat(p)
-                if (x > 0.95f || x < -0.95f) {
-                    val a = kotlin.math.abs(x)
-                    // Continuous C1 soft knee asymptotically bounded at 0.999 (< 0 dBFS).
-                    val bent = 0.95f + 0.049f * kotlin.math.tanh((a - 0.95f) / 0.049f)
-                    output.putFloat(p, kotlin.math.sign(x) * bent)
+            var gain = outputLimiterGain
+            val att = outputLimiterAttack
+            val rel = outputLimiterRelease
+            if (channelCount == 2) {
+                while (p + 2 * Float.SIZE_BYTES <= limit) {
+                    val l = output.getFloat(p)
+                    val r = output.getFloat(p + Float.SIZE_BYTES)
+                    val absL = kotlin.math.abs(l)
+                    val absR = kotlin.math.abs(r)
+                    val peak = if (absL > absR) absL else absR
+                    val target = if (peak > 0.94f) 0.94f / peak else 1f
+                    gain = if (target < gain) {
+                        gain + (target - gain) * att
+                    } else {
+                        val rGain = gain + (1f - gain) * rel
+                        if (1f - rGain < 1e-5f) 1f else rGain
+                    }
+                    if (gain < 0.99999f || peak > 0.965f) {
+                        output.putFloat(p, safetySoftCatch(l * gain))
+                        output.putFloat(p + Float.SIZE_BYTES, safetySoftCatch(r * gain))
+                    }
+                    p += 2 * Float.SIZE_BYTES
                 }
-                p += Float.SIZE_BYTES
+            } else {
+                while (p + Float.SIZE_BYTES <= limit) {
+                    val x = output.getFloat(p)
+                    val a = kotlin.math.abs(x)
+                    val target = if (a > 0.94f) 0.94f / a else 1f
+                    gain = if (target < gain) {
+                        gain + (target - gain) * att
+                    } else {
+                        val rGain = gain + (1f - gain) * rel
+                        if (1f - rGain < 1e-5f) 1f else rGain
+                    }
+                    if (gain < 0.99999f || a > 0.965f) {
+                        output.putFloat(p, safetySoftCatch(x * gain))
+                    }
+                    p += Float.SIZE_BYTES
+                }
             }
+            outputLimiterGain = gain
         } finally {
             output.order(originalOrder)
         }
+    }
+
+    private fun safetySoftCatch(x: Float): Float {
+        val a = kotlin.math.abs(x)
+        if (a <= 0.965f) return x
+        val bent = 0.965f + 0.032f * kotlin.math.tanh((a - 0.965f) / 0.032f)
+        return kotlin.math.sign(x) * bent
     }
 
     override fun playToEndOfStream() {
@@ -1764,6 +1815,7 @@ class NativeProcessingAudioSink(
         spatializer.reset()
         bassBoost?.reset()
         virtualizer?.reset()
+        outputLimiterGain = 1f
         directEqBuffer = null
         eqCopySource = null
         hapticsBuffer = null
@@ -1813,6 +1865,7 @@ class NativeProcessingAudioSink(
         spatializer.reset()
         bassBoost?.reset()
         virtualizer?.reset()
+        outputLimiterGain = 1f
         directEqBuffer = null
         eqCopySource = null
         eqCopy = null

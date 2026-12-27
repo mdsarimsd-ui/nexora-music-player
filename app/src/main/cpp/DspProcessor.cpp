@@ -53,16 +53,16 @@ constexpr float kOutputCeiling = 0.944060876F;
 // -1.5 dBFS soft-knee threshold: perfectly linear below this.
 constexpr float kSoftKneeThreshold = 0.841395141F;
 constexpr float kEqualizerPreLimiterBoostDb = 1.5F;
-constexpr float kClarityMakeupGain = 1.04F;
-constexpr float kClarityStereoWidth = 1.22F;
-constexpr float kAirExciterAmount = 0.085F;
+constexpr float kClarityMakeupGain = 1.03F;
+constexpr float kClarityStereoWidth = 1.20F;
+constexpr float kAirExciterAmount = 0.045F;
 // Studio Master Clarity design gains (dB). Single source for configure()
 // and trim rebuilds; per-stage trims add to these values.
-constexpr double kClarityBassGainDb = 3.2;
+constexpr double kClarityBassGainDb = 2.4;
 constexpr double kClarityLowMidGainDb = -3.0;
 constexpr double kClarityBoxinessGainDb = -1.4;
-constexpr double kClarityPresenceGainDb = 3.2;
-constexpr double kClarityAirGainDb = 4.0;
+constexpr double kClarityPresenceGainDb = 2.3;
+constexpr double kClarityAirGainDb = 2.6;
 constexpr float kClarityTrimMinDb = -12.0F;
 constexpr float kClarityTrimMaxDb = 12.0F;
 // Native preset trim vectors in header-documented stage order 0..7.
@@ -197,6 +197,8 @@ void DspProcessor::configure(double sampleRate) noexcept {
     rampPerFrame_ = static_cast<float>(1.0 / (sampleRate_ * 0.050));
     equalizerGainSmoothing_ = static_cast<float>(1.0 - std::exp(
         -static_cast<double>(kEqCoefficientIntervalFrames) / (sampleRate_ * 0.010)));
+    limiterAttack_ = static_cast<float>(
+        1.0 - std::exp(-1.0 / (sampleRate_ * 0.0008)));
     limiterRelease_ = static_cast<float>(
         1.0 - std::exp(-1.0 / (sampleRate_ * 0.150)));
     dcBlockerR_ = static_cast<float>(
@@ -725,13 +727,15 @@ void DspProcessor::process(
         };
 
         const float peak = std::max(std::abs(outputLeft), std::abs(outputRight));
-        // Envelope limiter for extreme overloads (> 1.25 peak), preserving dynamic punch
-        constexpr float kLimiterEngageThreshold = 1.25F;
-        const float requiredLimiterGain = protectionRequired && peak > kLimiterEngageThreshold
+        // Linked peak-riding envelope limiter engages cleanly at 0.90F (~-0.9 dBFS)
+        // with a smooth 0.8 ms attack so hot 808 kicks glide cleanly instead of
+        // slamming into stateless waveshaper distortion or zero-sample step clicks.
+        constexpr float kLimiterEngageThreshold = 0.90F;
+        const float targetLimiterGain = protectionRequired && peak > kLimiterEngageThreshold
             ? kLimiterEngageThreshold / peak
             : 1.0F;
-        if (requiredLimiterGain < limiterGain_) {
-            limiterGain_ = requiredLimiterGain;
+        if (targetLimiterGain < limiterGain_) {
+            limiterGain_ += (targetLimiterGain - limiterGain_) * limiterAttack_;
         } else {
             limiterGain_ += (1.0F - limiterGain_) * limiterRelease_;
             if (1.0F - limiterGain_ < 0.00001F) limiterGain_ = 1.0F;

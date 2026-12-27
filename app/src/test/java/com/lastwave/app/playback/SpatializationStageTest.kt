@@ -423,5 +423,61 @@ class SpatializationStageTest {
         }
         assertThat(sqrt(diffSq / (frames * 3 / 2))).isGreaterThan(0.012)
     }
+
+    @Test
+    fun hot808BeatSyncPlaybackRemainsBoundedAndFreeOfHarshWaveshaping() {
+        val sr = 48_000
+        val frames = sr * 2
+        val stage = SpatializationStage().apply {
+            mode = SpatializationMode.D8
+            path = SpatialPath.CLASSIC
+            speedScale = 1f
+            intensity = 1f
+            roomSpace = 0.5f
+            vocalFocus = 0.65f
+            beatSync = true
+        }
+        val buf = allocateStereoFloatBuffer(frames)
+        for (i in 0 until frames) {
+            val t = i.toDouble() / sr
+            val subBass = 0.78 * sin(2.0 * PI * 55.0 * t)
+            val synthLead = 0.22 * sin(2.0 * PI * 2800.0 * t)
+            val sample = (subBass + synthLead).toFloat()
+            buf.putFloat(i * 8, sample)
+            buf.putFloat(i * 8 + 4, sample)
+        }
+        stage.process(buf, 2, sr)
+
+        var maxPeak = 0f
+        // Check Goertzel sideband at 2800 +/- 110 Hz (which stateless tanh 55Hz waveshaping excites heavily).
+        val winStart = sr
+        val winLen = sr / 2
+        var cosIm = 0.0
+        var sinIm = 0.0
+        var cosLead = 0.0
+        var sinLead = 0.0
+        val wIm = 2.0 * PI * 2910.0 / sr
+        val wLead = 2.0 * PI * 2800.0 / sr
+        for (i in 0 until frames) {
+            val l = buf.getFloat(i * 8)
+            val r = buf.getFloat(i * 8 + 4)
+            assertThat(l).isFinite()
+            assertThat(r).isFinite()
+            maxPeak = maxOf(maxPeak, abs(l), abs(r))
+            if (i in winStart until winStart + winLen) {
+                val n = i - winStart
+                val mono = (l + r) * 0.5
+                cosIm += mono * kotlin.math.cos(wIm * n)
+                sinIm += mono * kotlin.math.sin(wIm * n)
+                cosLead += mono * kotlin.math.cos(wLead * n)
+                sinLead += mono * kotlin.math.sin(wLead * n)
+            }
+        }
+        val imAmp = (2.0 / winLen) * sqrt(cosIm * cosIm + sinIm * sinIm)
+        val leadAmp = (2.0 / winLen) * sqrt(cosLead * cosLead + sinLead * sinLead)
+        assertThat(maxPeak).isAtMost(1.0f)
+        // IM chop sideband stays minimal relative to the 2.8 kHz lead (< 2%).
+        assertThat(imAmp / (leadAmp + 1e-6)).isLessThan(0.02)
+    }
 }
 

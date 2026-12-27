@@ -98,6 +98,8 @@ data class SignalPathInput(
     val parametricEqActive: Boolean = false,
     /** Active in-app 8D / 16D binaural spatializer mode. */
     val spatialMode: SpatializationMode = SpatializationMode.OFF,
+    /** Active native C++ BS2B headphone crossfeed profile ID (0 = Off). */
+    val crossfeedMode: Int = 0,
 )
 
 /**
@@ -628,9 +630,16 @@ private fun finishReport(
     }
 
     val spatialActive = !i.dspBypassEnabled && i.spatialMode != SpatializationMode.OFF
+    val crossfeedLabel = when (i.crossfeedMode) {
+        1 -> "Subtle BS2B"
+        2 -> "Studio BS2B"
+        3 -> "Warm Crossfeed"
+        else -> null
+    }
     val dspSum = when {
         i.dspBypassEnabled && !i.crossfadeMixing && i.speed == 1f -> "Float64/Float32 • No DSP"
         spatialActive -> "Float32 • Active DSP (${i.spatialMode.label} Binaural)"
+        !i.dspBypassEnabled && crossfeedLabel != null -> "Float32 • Active DSP ($crossfeedLabel)"
         else -> "Float32 • Active DSP"
     }
 

@@ -73,6 +73,8 @@ class NativeAudioEngine @Inject constructor(
      *  and ignores pref-driven DSP pushes (they resume on restore). Set by
      *  the player, which re-pushes user prefs when the mode ends. */
     @Volatile var systemFlattened = false
+    @Volatile private var desiredCrossfeedMode = 0
+    @Volatile private var spatialCrossfeedSuppressed = false
 
     init {
         if (isAvailable) {
@@ -93,6 +95,15 @@ class NativeAudioEngine @Inject constructor(
                     .map { it.clarityAtmosBypass }
                     .distinctUntilChanged()
                     .collect { if (!systemFlattened) setClarityAtmosBypass(it) }
+            }
+            applicationScope.launch(Dispatchers.Default) {
+                settingsPreferences.settings
+                    .map { it.crossfeedMode.id }
+                    .distinctUntilChanged()
+                    .collect { modeId ->
+                        desiredCrossfeedMode = modeId
+                        syncEffectiveCrossfeed()
+                    }
             }
             applicationScope.launch(Dispatchers.Default) {
                 equalizerPreferences.settings.collect { settings ->
@@ -129,6 +140,22 @@ class NativeAudioEngine @Inject constructor(
 
     internal fun setOutputVolume(volume: Float) {
         withHandle(Unit) { nativeSetOutputVolume(it, volume.coerceIn(0f, 1f)) }
+    }
+
+    /** Thread-safe BS2B headphone crossfeed selector (suppressed when 8D/16D or flattened). */
+    fun setCrossfeedMode(mode: Int) {
+        desiredCrossfeedMode = mode.coerceIn(0, 3)
+        syncEffectiveCrossfeed()
+    }
+
+    fun setSpatialCrossfeedSuppressed(suppressed: Boolean) {
+        spatialCrossfeedSuppressed = suppressed
+        syncEffectiveCrossfeed()
+    }
+
+    private fun syncEffectiveCrossfeed() {
+        val effective = if (systemFlattened || spatialCrossfeedSuppressed) 0 else desiredCrossfeedMode
+        withHandle(Unit) { nativeSetCrossfeedMode(it, effective) }
     }
 
     /** Thread-safe; native DSP crossfades wet/dry over exactly 50 ms.
@@ -405,6 +432,7 @@ class NativeAudioEngine @Inject constructor(
     private external fun nativeSetClarityTrims(handle: Long, trimsDb: FloatArray)
     private external fun nativeSetClarityPreset(handle: Long, preset: Int)
     private external fun nativeSetClarityAtmosBypass(handle: Long, bypass: Boolean)
+    private external fun nativeSetCrossfeedMode(handle: Long, mode: Int)
     private external fun nativeConfigureMediaProcessor(
         handle: Long,
         inputSampleRate: Int,

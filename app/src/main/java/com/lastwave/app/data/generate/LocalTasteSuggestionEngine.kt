@@ -71,8 +71,12 @@ class LocalTasteSuggestionEngine @Inject constructor(
         val isLiked = stats.trackKey in likedKeys
         val isRecent = stats.trackKey in recentKeys
 
-        var score = stats.totalPlayTimeMs.toFloat() * PLAY_WEIGHT
+        val listenedMinutes = (stats.totalPlayTimeMs.coerceAtLeast(0L) / 60_000f)
+        var score = kotlin.math.sqrt(listenedMinutes) * PLAY_WEIGHT
         score -= stats.skipCount.toFloat() * SKIP_PENALTY
+        if (stats.skipCount >= 2 && stats.skipCount > stats.playCount) {
+            score -= SKIP_PENALTY * 1.5f
+        }
         if (isLiked) score += LIKED_BONUS
         if (isRecent) score += RECENCY_BONUS
 

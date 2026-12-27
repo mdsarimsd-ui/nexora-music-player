@@ -155,6 +155,10 @@ If the user says "don't build", do not run Gradle. Verify by reading the code.
   coroutine.
 - Startup collectors that never complete (`flow.collect {}`) block everything after
   them in the same coroutine. Launch them separately.
+- **DSP stage ownership (`playback/` & `cpp/`):**
+  - `DspProcessor::equalizerBands_` (from `NativeAudioEngine`) owns the 15-band graphic EQ; `ParametricEqNative` (`AutoEQ`) owns `DspProcessor::parametricEq_` and `DirectPcmEq`. Never push 15-band EQ onto `ParametricEqNative` from `AudioEffectsEngine`, and gate platform `BassBoost`/`Virtualizer` strictly on `fallbackRequired`.
+  - Any `DspProcessor.cpp` Clarity band cutoff/Q edited in `configure()` must match `applyClarityTrim()` identically, and bypass settle blocks must clear helper filters (`monoBassFilter_`, `monoBassFold2_`, `airExciterFilter_`).
+  - **Binaural & 3D surround DSP:** Never pass coherent center vocals (`L == R` / `Mid`) through dual asymmetric ITD delay paths (`theta ± delta`); coherent delayed summation creates ~2.5 kHz vocal comb notches and pushes vocals into the background. Spatialize `Mid` as a single coherent path with vocal presence support and keep sub-bass `< 120 Hz` centered.
 
 ## 5. Diagnostics
 

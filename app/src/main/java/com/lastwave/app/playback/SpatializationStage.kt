@@ -48,12 +48,22 @@ class SpatializationStage {
     @Volatile var speedScale: Float = 1f
     @Volatile var intensity: Float = 1f
     @Volatile var roomSpace: Float = 0.65f
+    @Volatile var vocalFocus: Float = 0.65f
+    @Volatile var beatSync: Boolean = false
+    @Volatile private var externalBeatEnvelope: Float = 0f
+
+    fun setBeatEnvelope(level: Float) {
+        externalBeatEnvelope = level.coerceIn(0f, 1f)
+    }
 
     private var configuredRate = 0
     private var invSampleRate = 1.0 / 48000.0
     private var rampAlpha = 0.001f
     private var bassAlpha = 0.015f
     private var haloSplitAlpha = 0.25f
+    private var fastEnvAlpha = 0.005f
+    private var slowEnvAlpha = 0.0001f
+    private var beatFollowAlpha = 0.003f
 
     // Continuous LFO phase in [0, 2*PI) + smoothly interpolated parameter targets.
     private var phase = 0.0
@@ -62,6 +72,11 @@ class SpatializationStage {
     private var smoothIntensity = 1f
     private var smoothSpace = 0.65f
     private var smoothSpeed = 1f
+    private var smoothVocal = 0.65f
+    private var smoothBeatSync = 0f
+    private var fastBassEnv = 0f
+    private var slowBassEnv = 0f
+    private var beatFollower = 0f
     private var dirty = false
 
     // Mono-bass anchor and 16D high-frequency halo splitter state.
@@ -86,6 +101,10 @@ class SpatializationStage {
     private var haloApPos = 0
 
     // Fixed-frequency Cytomic TPT SVFs: precomputed g avoids per-sample tan() in audio thread.
+    private val vocalBodyM = TptBellSvf()
+    private val vocalPresM = TptBellSvf()
+    private val torsoSvfL = TptBellSvf()
+    private val torsoSvfR = TptBellSvf()
     private val pinnaPresL = TptBellSvf()
     private val pinnaPresR = TptBellSvf()
     private val pinnaNotchL = TptBellSvf()
@@ -142,11 +161,17 @@ class SpatializationStage {
         val targetIntensity = intensity.coerceIn(0f, 1f)
         val targetSpace = roomSpace.coerceIn(0f, 1f)
         val targetSpeed = speedScale.coerceIn(0.4f, 2.2f)
+        val targetVocal = vocalFocus.coerceIn(0f, 1f)
+        val targetBeatSync = if (beatSync) 1f else 0f
+        val extBeat = externalBeatEnvelope.coerceIn(0f, 1f)
         val currentPath = path
 
         val rAlpha = rampAlpha
         val bAlpha = bassAlpha
         val hAlpha = haloSplitAlpha
+        val fAlpha = fastEnvAlpha
+        val sAlpha = slowEnvAlpha
+        val bfAlpha = beatFollowAlpha
         val sr = sampleRateHz
         val twoPi = TWO_PI
         val baseInc = twoPi * BASE_ORBIT_HZ * invSampleRate
@@ -156,6 +181,11 @@ class SpatializationStage {
         var effInt = smoothIntensity
         var effSpc = smoothSpace
         var spd = smoothSpeed
+        var effVoc = smoothVocal
+        var syncOn = smoothBeatSync
+        var fBass = fastBassEnv
+        var sBass = slowBassEnv
+        var bFollow = beatFollower
         var ph = phase
 
         var bLpL = bassLpL
@@ -170,6 +200,8 @@ class SpatializationStage {
             effInt += (targetIntensity - effInt) * rAlpha
             effSpc += (targetSpace - effSpc) * rAlpha
             spd += (targetSpeed - spd) * rAlpha
+            effVoc += (targetVocal - effVoc) * rAlpha
+            syncOn += (targetBeatSync - syncOn) * rAlpha
 
             val rawL = buf.getFloat(byteIdx)
             val rawR = buf.getFloat(byteIdx + 4)
@@ -179,53 +211,68 @@ class SpatializationStage {
             bLpR += (rawR - bLpR) * bAlpha
             val hiL = rawL - bLpL
             val hiR = rawR - bLpR
+            val bassM = (bLpL + bLpR) * 0.5f
+            val absBass = if (bassM >= 0f) bassM else -bassM
+            fBass += (absBass - fBass) * fAlpha
+            sBass += (absBass - sBass) * sAlpha
+            val kickOnset = ((fBass - sBass * 1.12f) / (sBass + 0.03f)).coerceIn(0f, 1f)
+            val targetBeat = (if (kickOnset > extBeat) kickOnset else extBeat) * syncOn
+            bFollow += (targetBeat - bFollow) * bfAlpha
 
             // 2. Path trajectories for primary (theta1) and complementary 16D layer (theta2).
             val phF = ph
             val theta1: Double
             val theta2: Double
-            val proximity: Float
+            val baseProximity: Float
             when (currentPath) {
                 SpatialPath.CLASSIC -> {
                     theta1 = phF
                     theta2 = -phF + 0.85
-                    proximity = 1f
+                    baseProximity = 1f
                 }
                 SpatialPath.ORBIT -> {
                     theta1 = phF + 0.25 * sin(2.0 * phF)
                     theta2 = -(phF * 1.25) + 1.1
-                    proximity = (0.88 + 0.22 * (-cos(2.0 * phF))).toFloat()
+                    baseProximity = (0.88 + 0.22 * (-cos(2.0 * phF))).toFloat()
                 }
                 SpatialPath.FIGURE8 -> {
                     val x = sin(phF)
                     val y = cos(2.0 * phF)
                     theta1 = atan2(x, y)
                     theta2 = atan2(-x, -y)
-                    proximity = (0.90 + 0.18 * cos(phF)).toFloat()
+                    baseProximity = (0.90 + 0.18 * cos(phF)).toFloat()
                 }
             }
+            val proximity = baseProximity * (1f + 0.14f * bFollow)
 
-            // 3. Decompose sources for 8D (virtual stereo pair) vs 16D (core + counter-rotating halo).
+            // 3. Orthogonal Mid / Side decomposition:
+            // Center vocals sit cleanly inside Mid on ONE coherent Woodworth ITD path (zero comb notch),
+            // while stereo Side accompaniment counter-orbits around them.
             hLpL += (hiL - hLpL) * hAlpha
             hLpR += (hiR - hLpR) * hAlpha
-            val midHi = (hiL + hiR) * 0.5f
+            val rawMidHi = (hiL + hiR) * 0.5f
             val sideHi = (hiL - hiR) * 0.5f
             val airL = hiL - hLpL
             val airR = hiR - hLpR
 
-            val d8SrcA = hiL * 0.56f
-            val d8SrcB = hiR * 0.56f
-            val d8ThetaA = theta1 - 0.36
-            val d8ThetaB = theta1 + 0.36
+            var vocalMid = vocalBodyM.process(rawMidHi, 0.80, 2.6 * effVoc)
+            vocalMid = vocalPresM.process(vocalMid, 0.78, 3.8 * effVoc)
+
+            val d8SrcA = vocalMid * (1.02f + 0.16f * effVoc)
+            val d8SrcB = sideHi * (0.92f - 0.12f * effVoc)
+            val d8ThetaA = theta1
+            val d8ThetaB = theta1 + PI * 0.48
 
             val haloDelayed = haloApBuf[haloApPos]
-            val haloRaw = sideHi * 1.16f + (airL - airR) * 0.28f + (airL + airR) * 0.30f
+            val haloRaw = sideHi * (1.10f - 0.14f * effVoc) +
+                (airL - airR) * 0.34f +
+                (airL + airR) * (0.14f * (1f - 0.65f * effVoc))
             val haloDiffused = -0.42f * haloRaw + haloDelayed
             haloApBuf[haloApPos] = haloRaw + 0.42f * haloDiffused
             haloApPos = if (haloApPos + 1 >= haloApLen) 0 else haloApPos + 1
 
-            val d16SrcA = midHi * 0.84f
-            val d16SrcB = haloDiffused * 0.92f
+            val d16SrcA = vocalMid * (1.02f + 0.18f * effVoc)
+            val d16SrcB = haloDiffused * (0.86f - 0.10f * effVoc)
 
             val inv16 = 1f - blend16
             val srcA = d8SrcA * inv16 + d16SrcA * blend16
@@ -237,35 +284,37 @@ class SpatializationStage {
             itdRingA[itdPos] = srcA
             itdRingB[itdPos] = srcB
             val depth = (effInt * proximity).coerceIn(0f, 1.15f)
-            renderBinauralSource(srcA, itdRingA, thA, depth, sr, isSourceA = true)
+            renderBinauralSource(srcA, itdRingA, thA, depth, sr, isSourceA = true, vocalSupport = effVoc)
             val lA = panResL
             val rA = panResR
-            renderBinauralSource(srcB, itdRingB, thB, depth, sr, isSourceA = false)
+            renderBinauralSource(srcB, itdRingB, thB, depth, sr, isSourceA = false, vocalSupport = 0f)
             var lB = panResL
             var rB = panResR
             itdPos = if (itdPos + 1 >= itdCap) 0 else itdPos + 1
 
             // 5. 16D Overhead Elevation Pinna Shimmer applied selectively to the Halo layer.
             val elev = sin(phF * 1.5) * effInt * blend16
-            lB = elevSvfL.process(lB, 1.6, 3.2 * elev)
-            rB = elevSvfR.process(rB, 1.6, -2.8 * elev)
+            lB = elevSvfL.process(lB, 1.5, 3.0 * elev)
+            rB = elevSvfR.process(rB, 1.5, -2.6 * elev)
 
             var earL = lA + lB
             var earR = rA + rB
 
-            // 6. Front / Back Pinna TPT SVF (behind-head concha notch & presence shading).
+            // 6. KEMAR Torso & Front / Back Pinna TPT SVF (clear foreground lyrics, gentle rear shading).
             val fbCos = cos(theta1).toFloat()
             val frontness = if (fbCos > 0f) fbCos else 0f
             val backness = if (fbCos < 0f) -fbCos else 0f
-            val presDb = (2.0f * frontness - 3.2f * backness) * effInt
-            val notchDb = (-5.4f * backness.pow(1.1f)) * effInt
+            val torsoDb = (1.1f * effVoc * effInt).toDouble()
+            val presDb = ((2.2f + 1.0f * effVoc) * frontness - 1.35f * (1f - 0.55f * effVoc) * backness) * effInt
+            val notchDb = (-3.8f * (1f - 0.35f * effVoc) * backness.pow(1.1f)) * effInt
+            earL = torsoSvfL.process(earL, 1.0, torsoDb)
+            earR = torsoSvfR.process(earR, 1.0, torsoDb)
             earL = pinnaPresL.process(earL, 1.1, presDb.toDouble())
             earR = pinnaPresR.process(earR, 1.1, presDb.toDouble())
-            earL = pinnaNotchL.process(earL, 2.4, notchDb.toDouble())
-            earR = pinnaNotchR.process(earR, 2.4, notchDb.toDouble())
+            earL = pinnaNotchL.process(earL, 2.2, notchDb.toDouble())
+            earR = pinnaNotchR.process(earR, 2.2, notchDb.toDouble())
 
             // 7. Re-anchor low-end bass cleanly.
-            val bassM = (bLpL + bLpR) * 0.5f
             val bassS = (bLpL - bLpR) * 0.5f
             val bassPan = sin(theta1).toFloat() * 0.22f * effInt
             earL += bassM * (1f - bassPan) + bassS * 0.5f
@@ -283,14 +332,14 @@ class SpatializationStage {
             val pR = preR8 * inv16 + preR16 * blend16
 
             // Cross-ear early reflections: contralateral bounce arrives first, externalizing stage.
-            val erL = preBufR[wrapIdx(prePos - erTapCross1, preCap)] * 0.26f +
-                preBufL[wrapIdx(prePos - erTapSame1, preCap)] * 0.16f
-            val erR = preBufL[wrapIdx(prePos - erTapCross2, preCap)] * 0.26f +
-                preBufR[wrapIdx(prePos - erTapSame2, preCap)] * 0.16f
+            val erL = preBufR[wrapIdx(prePos - erTapCross1, preCap)] * 0.24f +
+                preBufL[wrapIdx(prePos - erTapSame1, preCap)] * 0.14f
+            val erR = preBufL[wrapIdx(prePos - erTapCross2, preCap)] * 0.24f +
+                preBufR[wrapIdx(prePos - erTapSame2, preCap)] * 0.14f
             prePos = if (prePos + 1 >= preCap) 0 else prePos + 1
 
-            val injM = (pL + pR) * 0.35f
-            val injS = (pL - pR) * 0.35f
+            val injM = (pL + pR) * (0.28f - 0.08f * effVoc)
+            val injS = (pL - pR) * 0.42f
             val dAlpha = dampAlpha8D * inv16 + dampAlpha16D * blend16
 
             var t0 = 0f
@@ -320,9 +369,9 @@ class SpatializationStage {
             val revL = (t0 + t2 - t1 - t3) * 0.5f
             val revR = (t0 - t2 + t1 - t3) * 0.5f
 
-            val wetScale = (0.26f * inv16 + 0.35f * blend16) * effSpc
-            val dryScale = 1f / (1f + 0.08f * effSpc)
-            val makeup = 1.04f * inv16 + 1.08f * blend16
+            val wetScale = (0.19f * inv16 + 0.26f * blend16) * effSpc
+            val dryScale = 1f / (1f + 0.04f * effSpc)
+            val makeup = 1.05f * inv16 + 1.09f * blend16
 
             val wetL = (earL * dryScale + (revL + erL) * wetScale) * makeup
             val wetR = (earR * dryScale + (revR + erR) * wetScale) * makeup
@@ -334,7 +383,7 @@ class SpatializationStage {
             buf.putFloat(byteIdx + 4, outR)
             byteIdx += 8
 
-            ph += baseInc * spd
+            ph += baseInc * spd * (1f + 0.72f * bFollow)
             if (ph >= twoPi) ph -= twoPi
         }
 
@@ -343,6 +392,11 @@ class SpatializationStage {
         smoothIntensity = effInt
         smoothSpace = effSpc
         smoothSpeed = spd
+        smoothVocal = effVoc
+        smoothBeatSync = syncOn
+        fastBassEnv = fBass
+        slowBassEnv = sBass
+        beatFollower = bFollow
         phase = ph
         bassLpL = bLpL
         bassLpR = bLpR
@@ -357,10 +411,15 @@ class SpatializationStage {
         smoothIntensity = intensity.coerceIn(0f, 1f)
         smoothSpace = roomSpace.coerceIn(0f, 1f)
         smoothSpeed = speedScale.coerceIn(0.4f, 2.2f)
+        smoothVocal = vocalFocus.coerceIn(0f, 1f)
+        smoothBeatSync = if (beatSync) 1f else 0f
         resetAudioState()
     }
 
     private fun resetAudioState() {
+        fastBassEnv = 0f
+        slowBassEnv = 0f
+        beatFollower = 0f
         bassLpL = 0f
         bassLpR = 0f
         haloLpL = 0f
@@ -377,6 +436,10 @@ class SpatializationStage {
         if (haloApBuf.isNotEmpty()) haloApBuf.fill(0f)
         if (preBufL.isNotEmpty()) preBufL.fill(0f)
         if (preBufR.isNotEmpty()) preBufR.fill(0f)
+        vocalBodyM.reset()
+        vocalPresM.reset()
+        torsoSvfL.reset()
+        torsoSvfR.reset()
         pinnaPresL.reset()
         pinnaPresR.reset()
         pinnaNotchL.reset()
@@ -406,14 +469,16 @@ class SpatializationStage {
         depth: Float,
         sr: Int,
         isSourceA: Boolean,
+        vocalSupport: Float,
     ) {
         val s = sin(theta).toFloat()
         val effS = (s * depth).coerceIn(-1f, 1f)
         val rightW = 0.5f * (1f + effS)
         val leftW = 1f - rightW
 
-        // Vivid ILD curve: near ear strong, far ear smoothly shaded down to ~-12 dB at depth=1.
-        val floor = 1f - 0.78f * depth.coerceIn(0f, 1f)
+        // Vivid ILD curve: near ear strong, far ear gently stabilized on centered vocal core.
+        val floorSpan = 0.76f - 0.14f * vocalSupport.coerceIn(0f, 1f)
+        val floor = 1f - floorSpan * depth.coerceIn(0f, 1f)
         val span = 1.02f - floor
         var gL = floor + span * leftW.pow(0.72f)
         var gR = floor + span * rightW.pow(0.72f)
@@ -474,13 +539,20 @@ class SpatializationStage {
         rampAlpha = (1.0 - exp(-1.0 / (0.025 * sampleRateHz))).toFloat().coerceIn(0.0002f, 0.5f)
         bassAlpha = onePoleCoeff(115.0, sampleRateHz)
         haloSplitAlpha = onePoleCoeff(2400.0, sampleRateHz)
+        fastEnvAlpha = onePoleCoeff(22.0, sampleRateHz)
+        slowEnvAlpha = onePoleCoeff(0.55, sampleRateHz)
+        beatFollowAlpha = onePoleCoeff(18.0, sampleRateHz)
 
+        vocalBodyM.configure(260.0, sampleRateHz)
+        vocalPresM.configure(2650.0, sampleRateHz)
+        torsoSvfL.configure(1150.0, sampleRateHz)
+        torsoSvfR.configure(1150.0, sampleRateHz)
         pinnaPresL.configure(3200.0, sampleRateHz)
         pinnaPresR.configure(3200.0, sampleRateHz)
         pinnaNotchL.configure(7600.0, sampleRateHz)
         pinnaNotchR.configure(7600.0, sampleRateHz)
-        elevSvfL.configure(8400.0, sampleRateHz)
-        elevSvfR.configure(8400.0, sampleRateHz)
+        elevSvfL.configure(9200.0, sampleRateHz)
+        elevSvfR.configure(9200.0, sampleRateHz)
 
         itdCap = (sampleRateHz * 0.002f).toInt().coerceAtLeast(64)
         itdRingA = FloatArray(itdCap)

@@ -332,4 +332,96 @@ class SpatializationStageTest {
             assertThat(tailR).isLessThan(1e-6)
         }
     }
+
+    @Test
+    fun centeredMidVocalsHaveZeroCombNotchesAndClearPresence() {
+        val sr = 48000
+        val vocalBandHz = doubleArrayOf(260.0, 520.0, 1000.0, 1800.0, 2650.0, 3400.0)
+        for (mode in arrayOf(SpatializationMode.D8, SpatializationMode.D16)) {
+            val energies = vocalBandHz.map { fHz ->
+                val stage = SpatializationStage().apply {
+                    this.mode = mode
+                    path = SpatialPath.CLASSIC
+                    speedScale = 0.4f
+                    intensity = 1f
+                    roomSpace = 0.35f
+                    vocalFocus = 0.65f
+                }
+                val frames = sr / 4
+                val buf = allocateStereoFloatBuffer(frames)
+                writeStereoTone(buf, frames, sr, fHz, fHz, ampL = 0.35f, ampR = 0.35f)
+                stage.process(buf, 2, sr)
+                val (l, r) = rmsRange(buf, frames / 3, frames)
+                (l + r) * 0.5
+            }
+            val minRms = energies.min()
+            val maxRms = energies.max()
+            // Every vocal formant remains strong (>= 0.28 rms for 0.35 input) with no comb-filter dip.
+            assertThat(minRms).isGreaterThan(0.28)
+            assertThat(maxRms / minRms).isLessThan(2.0)
+        }
+    }
+
+    @Test
+    fun vocalFocusBoostsPresenceOverNaturalSettingWithoutClipping() {
+        val sr = 48000
+        fun measureVocalBandRatio(focus: Float): Double {
+            val stage = SpatializationStage().apply {
+                mode = SpatializationMode.D8
+                path = SpatialPath.CLASSIC
+                speedScale = 1f
+                intensity = 1f
+                roomSpace = 0.5f
+                vocalFocus = focus
+            }
+            val frames = sr
+            val buf = allocateStereoFloatBuffer(frames)
+            writeStereoTone(buf, frames, sr, 2400.0, 2400.0, ampL = 0.32f, ampR = 0.32f)
+            stage.process(buf, 2, sr)
+            val (l, r) = rmsRange(buf, sr / 4, frames)
+            return (l + r) * 0.5
+        }
+
+        val natural = measureVocalBandRatio(0.0f)
+        val focused = measureVocalBandRatio(1.0f)
+        assertThat(focused).isGreaterThan(natural * 1.25)
+    }
+
+    @Test
+    fun beatSyncModulatesOrbitPhaseUnderBeatPulses() {
+        val sr = 48000
+        val frames = sr * 2
+        fun renderWithBeatSync(sync: Boolean): ByteBuffer {
+            val stage = SpatializationStage().apply {
+                mode = SpatializationMode.D8
+                path = SpatialPath.CLASSIC
+                speedScale = 1.5f
+                intensity = 1f
+                roomSpace = 0.0f
+                beatSync = sync
+            }
+            val buf = allocateStereoFloatBuffer(frames)
+            for (i in 0 until frames) {
+                val t = i.toDouble() / sr
+                val inKick = (i % (sr / 4)) < (sr / 18)
+                val kick = if (inKick) sin(2.0 * PI * 55.0 * t).toFloat() * 0.65f else 0f
+                val lead = sin(2.0 * PI * 1400.0 * t).toFloat() * 0.35f
+                buf.putFloat(i * 8, kick + lead)
+                buf.putFloat(i * 8 + 4, kick + lead)
+            }
+            stage.process(buf, 2, sr)
+            return buf
+        }
+
+        val plain = renderWithBeatSync(false)
+        val synced = renderWithBeatSync(true)
+        var diffSq = 0.0
+        for (i in (sr / 2) until frames) {
+            val dl = (synced.getFloat(i * 8) - plain.getFloat(i * 8)).toDouble()
+            val dr = (synced.getFloat(i * 8 + 4) - plain.getFloat(i * 8 + 4)).toDouble()
+            diffSq += dl * dl + dr * dr
+        }
+        assertThat(sqrt(diffSq / (frames * 3 / 2))).isGreaterThan(0.012)
+    }
 }
+

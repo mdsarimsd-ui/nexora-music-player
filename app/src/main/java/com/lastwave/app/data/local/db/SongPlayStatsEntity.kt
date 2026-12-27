@@ -58,6 +58,12 @@ interface SongPlayStatsDao {
     @Query("SELECT * FROM song_play_stats WHERE lastPlayedAtMillis >= :sinceMillis")
     suspend fun getAllSince(sinceMillis: Long): List<SongPlayStatsEntity>
 
+    @Query("SELECT trackKey FROM song_play_stats WHERE skipCount >= 2 AND skipCount * 2 >= playCount + 1")
+    suspend fun skippedTrackKeys(): List<String>
+
+    @Query("SELECT * FROM song_play_stats WHERE playCount >= 1 ORDER BY lastPlayedAtMillis DESC LIMIT :limit")
+    suspend fun recentlyCompleted(limit: Int): List<SongPlayStatsEntity>
+
     @Query("DELETE FROM song_play_stats")
     suspend fun clearAll()
 }

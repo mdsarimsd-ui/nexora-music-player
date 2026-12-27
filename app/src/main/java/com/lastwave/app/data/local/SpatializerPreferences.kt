@@ -2,6 +2,7 @@ package com.lastwave.app.data.local
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -17,6 +18,8 @@ private const val SPATIAL_PATH_PREFIX = "lw_spatial_path_"
 private const val SPATIAL_SPEED_PREFIX = "lw_spatial_speed_"
 private const val SPATIAL_INTENSITY_PREFIX = "lw_spatial_intensity_"
 private const val SPATIAL_SPACE_PREFIX = "lw_spatial_space_"
+private const val SPATIAL_VOCAL_PREFIX = "lw_spatial_vocal_"
+private const val SPATIAL_BEAT_PREFIX = "lw_spatial_beat_"
 private const val SPATIAL_KEY_MAX_LENGTH = 160
 
 /**
@@ -86,6 +89,28 @@ class SpatializerPreferences @Inject constructor(
         }
     }
 
+    /** Lead-vocal foreground focus & clarity (0 natural .. 1 upfront boost), default 0.65. */
+    fun vocalFocusFor(trackKey: String): Flow<Float> = dataStore.data.map { prefs ->
+        prefs[vocalPreferenceKey(trackKey)]?.coerceIn(0f, 1f) ?: 0.65f
+    }
+
+    suspend fun setVocalFocus(trackKey: String, focus: Float) {
+        dataStore.edit { prefs ->
+            prefs[vocalPreferenceKey(trackKey)] = focus.coerceIn(0f, 1f)
+        }
+    }
+
+    /** Beat-synced 8D / 16D orbital speed & proximity modulation, default off. */
+    fun beatSyncFor(trackKey: String): Flow<Boolean> = dataStore.data.map { prefs ->
+        prefs[beatPreferenceKey(trackKey)] ?: false
+    }
+
+    suspend fun setBeatSync(trackKey: String, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[beatPreferenceKey(trackKey)] = enabled
+        }
+    }
+
     private fun preferenceKey(trackKey: String) =
         stringPreferencesKey(SPATIAL_KEY_PREFIX + trackKey.take(SPATIAL_KEY_MAX_LENGTH))
 
@@ -100,6 +125,12 @@ class SpatializerPreferences @Inject constructor(
 
     private fun spacePreferenceKey(trackKey: String) =
         floatPreferencesKey(SPATIAL_SPACE_PREFIX + trackKey.take(SPATIAL_KEY_MAX_LENGTH))
+
+    private fun vocalPreferenceKey(trackKey: String) =
+        floatPreferencesKey(SPATIAL_VOCAL_PREFIX + trackKey.take(SPATIAL_KEY_MAX_LENGTH))
+
+    private fun beatPreferenceKey(trackKey: String) =
+        booleanPreferencesKey(SPATIAL_BEAT_PREFIX + trackKey.take(SPATIAL_KEY_MAX_LENGTH))
 
     private fun decode(stored: String?): SpatializationMode = when (stored) {
         SpatializationMode.D8.name -> SpatializationMode.D8

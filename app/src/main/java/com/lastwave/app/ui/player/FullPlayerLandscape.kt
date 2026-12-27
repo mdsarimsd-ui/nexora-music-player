@@ -382,12 +382,16 @@ internal fun FullPlayerLandscape(
     spatialSpeed: Float = 1f,
     spatialIntensity: Float = 1f,
     spatialRoomSpace: Float = 0.65f,
+    spatialVocalFocus: Float = 0.65f,
+    spatialBeatSync: Boolean = false,
     bitPerfectBypassActive: Boolean = false,
     onSelectSpatialMode: (SpatializationMode) -> Unit = {},
     onSelectSpatialPath: (SpatialPath) -> Unit = {},
     onSpatialSpeedChange: (Float, Boolean) -> Unit = { _, _ -> },
     onSpatialIntensityChange: (Float, Boolean) -> Unit = { _, _ -> },
     onSpatialRoomSpaceChange: (Float, Boolean) -> Unit = { _, _ -> },
+    onSpatialVocalFocusChange: (Float, Boolean) -> Unit = { _, _ -> },
+    onSpatialBeatSyncToggle: (Boolean) -> Unit = {},
 ) {
     val windowActive = rememberPlayerWindowActive()
     var spatialPanelOpen by remember { mutableStateOf(false) }
@@ -631,6 +635,8 @@ internal fun FullPlayerLandscape(
                         speed = spatialSpeed,
                         intensity = spatialIntensity,
                         roomSpace = spatialRoomSpace,
+                        vocalFocus = spatialVocalFocus,
+                        beatSync = spatialBeatSync,
                         isThemeLight = false,
                         bitPerfectBypassActive = bitPerfectBypassActive,
                         onInteraction = { spatialPanelTick++ },
@@ -657,6 +663,14 @@ internal fun FullPlayerLandscape(
                         onRoomSpaceChange = { value, persist ->
                             spatialPanelTick++
                             onSpatialRoomSpaceChange(value, persist)
+                        },
+                        onVocalFocusChange = { value, persist ->
+                            spatialPanelTick++
+                            onSpatialVocalFocusChange(value, persist)
+                        },
+                        onBeatSyncToggle = { enabled ->
+                            spatialPanelTick++
+                            onSpatialBeatSyncToggle(enabled)
                         },
                     )
                 }

@@ -652,6 +652,7 @@ internal fun MusicPlayer.updateSignalPath() {
                 clockFallbackResampled = clockFallback,
                 wireBits = exclusiveUsbOutput.activeWireBits(),
                 spatialMode = spatializationMode,
+                crossfeedMode = if (spatializationMode == SpatializationMode.OFF) crossfeedModePref else 0,
             ),
         )
     }

@@ -465,6 +465,7 @@ fun SettingsScreen(
     var showLyricsAutoHideDialog by remember { mutableStateOf(false) }
     var showTranslationLanguageDialog by remember { mutableStateOf(false) }
     var showLoudnessDialog by remember { mutableStateOf(false) }
+    var showCrossfeedDialog by remember { mutableStateOf(false) }
     var showSyncPlaylistsSheet by remember { mutableStateOf(false) }
     var showYtLibraryVisibilitySheet by remember { mutableStateOf(false) }
     var showYtChannelSheet by remember { mutableStateOf(false) }
@@ -1098,7 +1099,7 @@ fun SettingsScreen(
                         LoudnessMode.ALBUM -> "Album \u2022 Keep intentional album dynamics"
                         else -> "Off \u2022 Play tagged tracks at original level"
                     }
-                    SettingsGroup(rowCount = 9) { index, position ->
+                    SettingsGroup(rowCount = 10) { index, position ->
                         when (index) {
                             0 -> SettingsToggleCard(
                                 icon = Icons.Filled.Usb,
@@ -1217,6 +1218,16 @@ fun SettingsScreen(
                             )
                             7 -> SettingsActionCard(
                                 icon = Icons.Filled.Headphones,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = "Headphone Crossfeed",
+                                subtitle = "${misc.crossfeedMode.title} \u2022 ${misc.crossfeedMode.subtitle}",
+                                onClick = { showCrossfeedDialog = true },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "audio.crossfeed"),
+                            )
+                            8 -> SettingsActionCard(
+                                icon = Icons.Filled.Headphones,
                                 iconContainer = MaterialTheme.colorScheme.primaryContainer,
                                 iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 title = stringResource(R.string.autoeq_title),
@@ -1225,7 +1236,7 @@ fun SettingsScreen(
                                 position = position,
                                 isHighlighted = (highlightedSettingId == "audio.autoeq"),
                             )
-                            8 -> SettingsToggleCard(
+                            9 -> SettingsToggleCard(
                                 icon = Icons.Filled.LinearScale,
                                 iconContainer = MaterialTheme.colorScheme.primaryContainer,
                                 iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -2968,6 +2979,17 @@ fun SettingsScreen(
                 showLoudnessDialog = false
             },
             onDismiss = { showLoudnessDialog = false },
+        )
+    }
+
+    if (showCrossfeedDialog) {
+        com.lastwave.app.ui.settings.CrossfeedModeDialog(
+            current = misc.crossfeedMode,
+            onSelect = {
+                viewModel.setCrossfeedMode(it)
+                showCrossfeedDialog = false
+            },
+            onDismiss = { showCrossfeedDialog = false },
         )
     }
 

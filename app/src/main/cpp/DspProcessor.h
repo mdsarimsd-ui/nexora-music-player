@@ -77,6 +77,12 @@ public:
     static void broadcastClarityTrims(const float* trimsDb, std::size_t trimCount);
     static void broadcastClarityPreset(int preset);
     static void broadcastClarityAtmosBypass(bool bypass);
+    static constexpr int kCrossfeedOff = 0;
+    static constexpr int kCrossfeedSubtle = 1;
+    static constexpr int kCrossfeedStudio = 2;
+    static constexpr int kCrossfeedWarm = 3;
+    void setCrossfeedMode(int mode) noexcept;
+    static void broadcastCrossfeedMode(int mode);
     void process(
         float* interleaved,
         std::int32_t frameCount,
@@ -230,6 +236,9 @@ private:
     // while the exciter trim is neutral, so the default path is exact.
     float clarityExciterAmount_{0.18F};
     std::atomic<bool> atmosBypassEnabled_{false};
+    std::atomic<int> targetCrossfeedMode_{kCrossfeedOff};
+    int appliedCrossfeedMode_{kCrossfeedOff};
+    float currentCrossfeedMix_{0.0F};
     Biquad subBassHighPass_{};
     Biquad bassFoundation_{};
     Biquad lowMidSeparation_{};

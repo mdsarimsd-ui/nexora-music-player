@@ -360,6 +360,9 @@ internal fun AudioControlsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptics = LocalHapticFeedback.current
+    val settingsViewModel: com.lastwave.app.ui.settings.SettingsViewModel = hiltViewModel()
+    val miscSettings by settingsViewModel.misc.collectAsStateWithLifecycle()
+    val signalPath by player.signalPath.collectAsStateWithLifecycle()
     var isLocked by remember { mutableStateOf(true) }
     var currentSpeed by remember(state.speed) { mutableFloatStateOf(state.speed) }
     var currentPitch by remember(state.pitch) { mutableFloatStateOf(state.pitch) }
@@ -680,6 +683,106 @@ internal fun AudioControlsSheet(
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         )
+                    }
+                }
+            }
+
+            // 4. BS2B Headphone Crossfeed Card
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.15f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                val activeCrossfeed = miscSettings.crossfeedMode
+                val spatialBlocked = signalPath.spatialMode != com.lastwave.app.playback.SpatializationMode.OFF
+                val bypassBlocked = signalPath.dspBypassActive
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.secondaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Headphones,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = "Headphone Crossfeed",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = when {
+                                    activeCrossfeed == com.lastwave.app.data.local.CrossfeedMode.OFF ->
+                                        "Off \u2022 Studio BS2B speaker acoustics"
+                                    bypassBlocked -> "Paused while Bit-Perfect bypass is active"
+                                    spatialBlocked -> "Paused while ${signalPath.spatialMode.label} binaural is active"
+                                    else -> "${activeCrossfeed.title} \u2022 ${activeCrossfeed.subtitle}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if ((spatialBlocked || bypassBlocked) && activeCrossfeed != com.lastwave.app.data.local.CrossfeedMode.OFF) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        com.lastwave.app.data.local.CrossfeedMode.entries.forEach { option ->
+                            val selected = activeCrossfeed == option
+                            val shortLabel = when (option) {
+                                com.lastwave.app.data.local.CrossfeedMode.OFF -> "Off"
+                                com.lastwave.app.data.local.CrossfeedMode.SUBTLE -> "Subtle"
+                                com.lastwave.app.data.local.CrossfeedMode.STUDIO -> "Studio"
+                                com.lastwave.app.data.local.CrossfeedMode.WARM -> "Warm"
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                    settingsViewModel.setCrossfeedMode(option)
+                                },
+                                label = {
+                                    Text(
+                                        text = shortLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                },
+                                border = null,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }

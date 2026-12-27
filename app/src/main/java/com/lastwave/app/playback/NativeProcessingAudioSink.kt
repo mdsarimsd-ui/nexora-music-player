@@ -659,7 +659,8 @@ class NativeProcessingAudioSink(
         if (hapticsBuffer !== buffer) {
             hapticsBuffer = buffer
             rhythmAnalyzer.isAnalysisActive = com.lastwave.app.playback.rhythm.FluidRhythmEngine.let {
-                it.isEnabled && it.liveSink === this
+                (it.isEnabled || (spatializer.beatSync && spatializer.mode != SpatializationMode.OFF)) &&
+                    it.liveSink === this
             }
             // Read-only (works on a duplicate) and before the EQ so it sees the source signal.
             for (analyzer in arrayOf(hapticsAnalyzer, rhythmAnalyzer)) {
@@ -940,6 +941,9 @@ class NativeProcessingAudioSink(
         if (bitPerfectRequested) return
         bassBoost?.process(output, outputChannelCount, processor.nativeOutputSampleRate)
         virtualizer?.process(output, outputChannelCount, processor.nativeOutputSampleRate)
+        if (spatializer.beatSync) {
+            spatializer.setBeatEnvelope(com.lastwave.app.playback.rhythm.FluidRhythmEngine.currentRhythmValue)
+        }
         spatializer.process(output, outputChannelCount, processor.nativeOutputSampleRate)
         loudness?.process(output, outputChannelCount, processor.nativeOutputSampleRate)
         val mediaUs = presentationTimeUs - streamOffsetUs

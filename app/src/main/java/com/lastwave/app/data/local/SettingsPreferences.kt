@@ -133,6 +133,19 @@ enum class HiResStart(val id: String, val title: String, val subtitle: String) {
     }
 }
 
+/** Headphone BS2B crossfeed profile in native C++ DSP (off when 8D/16D or bit-perfect active). */
+enum class CrossfeedMode(val id: Int, val title: String, val subtitle: String) {
+    OFF(0, "Off", "Pure stereo headphone separation"),
+    SUBTLE(1, "Subtle", "Gentle 700 Hz / 9.5 dB natural stage relief"),
+    STUDIO(2, "Studio (BS2B)", "Reference 700 Hz / 4.5 dB near-field speaker image"),
+    WARM(3, "Warm (Chu Moy)", "Deep 650 Hz / 3.0 dB blend for hard-panned mixes");
+
+    companion object {
+        fun fromId(id: Int?): CrossfeedMode =
+            entries.firstOrNull { it.id == id } ?: OFF
+    }
+}
+
 /** Cellular-only streaming choice: adapt to the link and buffer, never above the Wi-Fi choice. */
 const val CELLULAR_QUALITY_AUTO = 0
 
@@ -175,6 +188,8 @@ data class MiscSettings(
     val clarityPreset: Int = 0,
     /** When true, the clarity chain bypasses on multichannel/spatial sources. */
     val clarityAtmosBypass: Boolean = false,
+    /** Native C++ BS2B headphone crossfeed profile (bypassed while 8D/16D or bit-perfect active). */
+    val crossfeedMode: CrossfeedMode = CrossfeedMode.OFF,
     /** When true, completely bypasses DSP, EQ, tone effects, and software volume ducking for bit-exact audio. */
     val isBitPerfectEnabled: Boolean = false,
     /** System audio-effects mode (Settings -> Experimental). Off by default:
@@ -464,6 +479,7 @@ class SettingsPreferences @Inject constructor(
         val MUSIC_ENHANCER = booleanPreferencesKey("lw_music_enhancer")
         val CLARITY_PRESET = intPreferencesKey("lw_clarity_preset")
         val CLARITY_ATMOS_BYPASS = booleanPreferencesKey("lw_clarity_atmos_bypass")
+        val CROSSFEED_MODE = intPreferencesKey("lw_crossfeed_mode")
         val BIT_PERFECT_ENABLED = booleanPreferencesKey("lw_bit_perfect_enabled")
         val WORD_BY_WORD_LYRICS = booleanPreferencesKey("lw_word_by_word_lyrics")
         val LYRICS_PROVIDER = stringPreferencesKey("lw_lyrics_provider")
@@ -589,6 +605,7 @@ class SettingsPreferences @Inject constructor(
                 // Clarity is a single on/off again: always the Reference curve, never bypassed on spatial.
                 clarityPreset = 0,
                 clarityAtmosBypass = false,
+                crossfeedMode = CrossfeedMode.fromId(p.readSafely(Keys.CROSSFEED_MODE)),
                 isBitPerfectEnabled = p.readSafely(Keys.BIT_PERFECT_ENABLED) ?: false,
                 wordByWordLyrics = p.readSafely(Keys.WORD_BY_WORD_LYRICS) ?: true,
                 lyricsProvider = LyricsProvider.fromId(p.readSafely(Keys.LYRICS_PROVIDER)),
@@ -975,6 +992,10 @@ class SettingsPreferences @Inject constructor(
 
     suspend fun setClarityAtmosBypass(enabled: Boolean) {
         dataStore.edit { it[Keys.CLARITY_ATMOS_BYPASS] = enabled }
+    }
+
+    suspend fun setCrossfeedMode(mode: CrossfeedMode) {
+        dataStore.edit { it[Keys.CROSSFEED_MODE] = mode.id }
     }
 
     suspend fun setBitPerfectEnabled(enabled: Boolean) {

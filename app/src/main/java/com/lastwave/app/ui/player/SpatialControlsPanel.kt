@@ -108,6 +108,8 @@ internal fun SpatialControlPanel(
     speed: Float,
     intensity: Float,
     roomSpace: Float,
+    vocalFocus: Float = 0.65f,
+    beatSync: Boolean = false,
     isThemeLight: Boolean,
     bitPerfectBypassActive: Boolean = false,
     onInteraction: () -> Unit,
@@ -116,12 +118,15 @@ internal fun SpatialControlPanel(
     onSpeedChange: (Float, Boolean) -> Unit,
     onIntensityChange: (Float, Boolean) -> Unit,
     onRoomSpaceChange: (Float, Boolean) -> Unit,
+    onVocalFocusChange: (Float, Boolean) -> Unit = { _, _ -> },
+    onBeatSyncToggle: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
     var speedDrag by remember { mutableStateOf<Float?>(null) }
     var intensityDrag by remember { mutableStateOf<Float?>(null) }
     var spaceDrag by remember { mutableStateOf<Float?>(null) }
+    var vocalDrag by remember { mutableStateOf<Float?>(null) }
 
     val baseContentColor = if (isThemeLight) Color(0xFF222226) else Color.White.copy(alpha = 0.94f)
     val chipNeutralBg = liquidGlassContainerColor(
@@ -243,6 +248,42 @@ internal fun SpatialControlPanel(
                 },
             )
 
+            SpatialSliderRow(
+                leftLabel = "Natural",
+                rightLabel = "Vocals",
+                value = vocalDrag ?: vocalFocus,
+                valueRange = 0f..1f,
+                onValueChange = {
+                    vocalDrag = it
+                    onInteraction()
+                    onVocalFocusChange(it, false)
+                },
+                onValueChangeFinished = {
+                    vocalDrag?.let { onVocalFocusChange(it, true) }
+                    vocalDrag = null
+                },
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SpatialChip(
+                    label = if (beatSync) "Beat Sync · On" else "Beat Sync · Off",
+                    selected = beatSync,
+                    activeBg = chipActiveBg,
+                    neutralBg = chipNeutralBg,
+                    baseContentColor = baseContentColor,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        onInteraction()
+                        onBeatSyncToggle(!beatSync)
+                    },
+                )
+            }
+
             if (bitPerfectBypassActive && mode != SpatializationMode.OFF) {
                 Text(
                     text = "Paused while Bit-Perfect / Direct bypass is active",
@@ -303,7 +344,8 @@ private fun SpatialSliderRow(
         Text(
             text = leftLabel,
             style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.width(44.dp),
+            maxLines = 1,
+            modifier = Modifier.width(48.dp),
         )
         Slider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
@@ -317,7 +359,8 @@ private fun SpatialSliderRow(
         Text(
             text = rightLabel,
             style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.width(34.dp),
+            maxLines = 1,
+            modifier = Modifier.width(42.dp),
         )
     }
 }

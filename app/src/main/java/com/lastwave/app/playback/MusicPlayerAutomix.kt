@@ -531,6 +531,7 @@ internal fun MusicPlayer.updateSystemEffectsState() {
             engines.forEach { engine ->
                 runCatching { engine.setEqualizer(false, zeros) }
                 runCatching { engine.setStudioMasterClarity(false) }
+                runCatching { engine.setCrossfeedMode(0) }
                 engine.systemFlattened = true
             }
         } else {
@@ -548,6 +549,7 @@ internal fun MusicPlayer.updateSystemEffectsState() {
                         runCatching { engine.setStudioMasterClarity(misc.isStudioMasterClarityEnabled) }
                         runCatching { engine.setClarityPreset(ClarityPresets.fromIndex(misc.clarityPreset)) }
                         runCatching { engine.setClarityAtmosBypass(misc.clarityAtmosBypass) }
+                        runCatching { engine.setCrossfeedMode(misc.crossfeedMode.id) }
                     }
                 }
             }

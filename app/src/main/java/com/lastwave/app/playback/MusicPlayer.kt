@@ -632,11 +632,19 @@ class MusicPlayer @Inject constructor(
     @Volatile internal var usbExclusiveSinkActive = false
     val isUsbExclusiveActive: Boolean get() = usbExclusiveSinkActive || exclusiveUsbOutput.isActive()
 
+    /** Configured BS2B headphone crossfeed profile (0=Off, 1=Subtle, 2=Studio, 3=Warm). */
+    @Volatile internal var crossfeedModePref: Int = 0
+    /** Tracks live early skips & positive seeds so radio adapts mid-session. */
+    private val radioSessionTracker = com.lastwave.app.data.recommend.AdaptiveRadioSessionTracker()
+    private var activeRadioPivotJob: kotlinx.coroutines.Job? = null
+
     /** Applies the now-playing screen's 8D / 16D toggle to every audio sink. */
     fun setSpatializationMode(mode: SpatializationMode) {
         if (spatializationMode == mode) return
         spatializationMode = mode
         audioSinks.forEach { it.spatializer.mode = mode }
+        runCatching { nativeAudioEngine.get().setSpatialCrossfeedSuppressed(mode != SpatializationMode.OFF) }
+        runCatching { secondaryNativeEngine?.setSpatialCrossfeedSuppressed(mode != SpatializationMode.OFF) }
         updateSignalPath()
     }
 
@@ -672,6 +680,23 @@ class MusicPlayer @Inject constructor(
         val clamped = space.coerceIn(0f, 1f)
         spatialRoomSpace = clamped
         audioSinks.forEach { it.spatializer.roomSpace = clamped }
+    }
+
+    /** Foreground lead-vocal presence & body support (0 natural .. 1 upfront boost) for 8D / 16D. */
+    @Volatile private var spatialVocalFocus: Float = 0.65f
+
+    fun setSpatialVocalFocus(focus: Float) {
+        val clamped = focus.coerceIn(0f, 1f)
+        spatialVocalFocus = clamped
+        audioSinks.forEach { it.spatializer.vocalFocus = clamped }
+    }
+
+    /** Modulates 8D / 16D orbit velocity and proximity from beat transients. */
+    @Volatile private var spatialBeatSync: Boolean = false
+
+    fun setSpatialBeatSync(enabled: Boolean) {
+        spatialBeatSync = enabled
+        audioSinks.forEach { it.spatializer.beatSync = enabled }
     }
 
     fun updateMusicHapticsConfig(newConfig: com.lastwave.app.playback.haptics.MusicHapticsConfig) {
@@ -1184,6 +1209,24 @@ class MusicPlayer @Inject constructor(
                 return
             }
             recordLocalListenSignal(reason)
+            _state.value.current?.let { endedTrack ->
+                val listenedMs = if (player.isPlaying && playheadWallMs > 0L) {
+                    playheadPosMs + (SystemClock.elapsedRealtime() - playheadWallMs).coerceIn(0L, 600_000L)
+                } else {
+                    playheadPosMs
+                }
+                radioSessionTracker.onTransition(
+                    title = endedTrack.title,
+                    artist = endedTrack.artist,
+                    videoId = endedTrack.videoId,
+                    listenedMs = listenedMs.coerceAtLeast(0L),
+                    wasManualSkip = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
+                    wasCompletion = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO,
+                )
+                if (radioQueueActive && radioSessionTracker.shouldPivot()) {
+                    pivotAdaptiveRadioTail()
+                }
+            }
             // Settle target or sanitize raw position from ExoPlayer
             val rawPos = player.currentPosition.coerceAtLeast(0L)
             val seekSettling = lastSeekTargetMs >= 0L &&
@@ -1875,6 +1918,8 @@ class MusicPlayer @Inject constructor(
                     createdSink.spatializer.speedScale = spatialSpeed
                     createdSink.spatializer.intensity = spatialIntensity
                     createdSink.spatializer.roomSpace = spatialRoomSpace
+                    createdSink.spatializer.vocalFocus = spatialVocalFocus
+                    createdSink.spatializer.beatSync = spatialBeatSync
                     runCatching {
                         routedDacDeviceId?.let { id -> findOutputDevice(id)?.let(createdSink::setPreferredDevice) }
                     }
@@ -2638,6 +2683,7 @@ class MusicPlayer @Inject constructor(
                 }
                 musicHapticsController.updateConfig(settings.musicHapticsConfig)
                 crossfadeEnabled = settings.crossfadeEnabled
+                crossfeedModePref = settings.crossfeedMode.id
                 if (autoplaySimilarEnabled && !settings.autoplaySimilarEnabled) {
                     withContext(Dispatchers.Main.immediate) { disableRadioQueue() }
                 }
@@ -2818,6 +2864,7 @@ class MusicPlayer @Inject constructor(
             playWhenReady = playWhenReady,
         )
         if (radioAllowed) {
+            radioSessionTracker.reset()
             _state.update { it.copy(isEndlessQueue = true) }
             startRadioQueue(track)
         }
@@ -5290,6 +5337,13 @@ class MusicPlayer @Inject constructor(
 
                 val continuationToken = currentRadioContinuationToken
                 val automixId = currentRadioAutomixPlaylistId
+                val skippedKeys = runCatching {
+                    songPlayStatsRepository.get().skippedTrackKeys()
+                }.getOrDefault(emptySet()) + radioSessionTracker.skippedKeysSnapshot()
+                val baseExclusions = discoverRepository.recommendationExclusionKeys() + skippedKeys
+                val artistAffinity = runCatching {
+                    songPlayStatsRepository.get().completedArtistAffinity()
+                }.getOrDefault(emptyMap())
 
                 val toAdd: List<PlayableTrack> = if (!continuationToken.isNullOrBlank()) {
                     val result = retryRadioRequest { innerTube.fetchRadioContinuation(continuationToken) }
@@ -5301,7 +5355,7 @@ class MusicPlayer @Inject constructor(
                             currentRadioAutomixPlaylistId = result.automixPlaylistId
                         }
                         PureRadioQueue.filterStrictYtmRadioBatch(
-                            excludedSongKeys = discoverRepository.recommendationExclusionKeys(),
+                            excludedSongKeys = baseExclusions,
                             incomingTracks = result.tracks.map { it.toPlayableTrack() },
                             existingVideoIds = knownVideoIds,
                             existingKeys = knownKeys,
@@ -5323,7 +5377,7 @@ class MusicPlayer @Inject constructor(
                             currentRadioContinuationToken = automixResult.continuationToken
                             currentRadioAutomixPlaylistId = automixResult.automixPlaylistId
                             PureRadioQueue.filterStrictYtmRadioBatch(
-                                excludedSongKeys = discoverRepository.recommendationExclusionKeys(),
+                                excludedSongKeys = baseExclusions,
                                 incomingTracks = automixResult.tracks.map { it.toPlayableTrack() },
                                 existingVideoIds = knownVideoIds,
                                 existingKeys = knownKeys,
@@ -5351,7 +5405,7 @@ class MusicPlayer @Inject constructor(
                         currentRadioContinuationToken = automixResult.continuationToken
                         currentRadioAutomixPlaylistId = automixResult.automixPlaylistId
                         PureRadioQueue.filterStrictYtmRadioBatch(
-                            excludedSongKeys = discoverRepository.recommendationExclusionKeys(),
+                            excludedSongKeys = baseExclusions,
                             incomingTracks = automixResult.tracks.map { it.toPlayableTrack() },
                             existingVideoIds = knownVideoIds,
                             existingKeys = knownKeys,
@@ -5374,14 +5428,24 @@ class MusicPlayer @Inject constructor(
                     reseedWithLastQueueSong(currentQueue, knownVideoIds, knownKeys, knownSongKeys, emptySet())
                 } else toAdd
 
-                if (finalToAdd.isEmpty() || !radioQueueActive || expectedGeneration != playRequestGeneration.get()) return@launch
+                val curatedFinal = com.lastwave.app.data.recommend.RecommendationQualityFilter.curateAndInterleave(
+                    items = finalToAdd,
+                    titleOf = { it.title },
+                    artistOf = { it.artist },
+                    skippedKeys = skippedKeys,
+                    artistAffinity = artistAffinity,
+                    seedTitle = currentQueue.lastOrNull()?.title,
+                    maxConsecutiveSameArtist = 1,
+                )
+
+                if (curatedFinal.isEmpty() || !radioQueueActive || expectedGeneration != playRequestGeneration.get()) return@launch
 
                 withContext(Dispatchers.Main.immediate) {
                     if (!radioQueueActive || !playerDelegate.isInitialized() || expectedGeneration != playRequestGeneration.get()) return@withContext
                     val existingKeys = (0 until player.mediaItemCount).mapTo(mutableSetOf()) {
                         player.getMediaItemAt(it).toPlayableTrack().queueKey()
                     }
-                    val validToAdd = finalToAdd.filter { it.queueKey() !in existingKeys }
+                    val validToAdd = curatedFinal.filter { it.queueKey() !in existingKeys }
                     if (validToAdd.isNotEmpty()) {
                         val previousCount = player.mediaItemCount
                         appendToQueueEnd(validToAdd.map(PlayableTrack::toMediaItem))
@@ -5402,6 +5466,113 @@ class MusicPlayer @Inject constructor(
                 throw cancellation
             } catch (e: Exception) {
                 android.util.Log.d("MusicPlayer", "Failed to extend radio queue", e)
+            } finally {
+                radioQueueMutex.unlock()
+            }
+        }
+    }
+
+    /**
+     * Real-time mood recovery when consecutive early skips reveal the current
+     * autoplay branch isn't landing: drops unplayed future items and pivots
+     * immediately to fresh consensus tracks rooted in recently completed listens.
+     */
+    private fun pivotAdaptiveRadioTail() {
+        val expectedGeneration = playRequestGeneration.get()
+        val sessionSeeds = radioSessionTracker.consumePivotSeeds()
+        activeRadioPivotJob?.cancel()
+        activeRadioPivotJob = applicationScope.launch(Dispatchers.IO) {
+            if (!radioQueueMutex.tryLock()) return@launch
+            try {
+                if (!radioQueueActive || expectedGeneration != playRequestGeneration.get()) return@launch
+                val snapshot = withContext(Dispatchers.Main.immediate) {
+                    if (!playerDelegate.isInitialized() || player.mediaItemCount <= 0) null else {
+                        val curIdx = player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1)
+                        val played = (0..curIdx).map { player.getMediaItemAt(it).toPlayableTrack() }
+                        curIdx to played
+                    }
+                } ?: return@launch
+                val (currentIdx, playedTracks) = snapshot
+                val currentTrack = playedTracks.getOrNull(currentIdx) ?: return@launch
+
+                val skippedKeys = runCatching {
+                    songPlayStatsRepository.get().skippedTrackKeys()
+                }.getOrDefault(emptySet()) + radioSessionTracker.skippedKeysSnapshot()
+                val exclusions = discoverRepository.recommendationExclusionKeys() + skippedKeys
+                val affinity = runCatching {
+                    songPlayStatsRepository.get().completedArtistAffinity()
+                }.getOrDefault(emptyMap())
+
+                val candidateSeed = sessionSeeds.firstOrNull { !it.videoId.isNullOrBlank() && it.videoId != currentTrack.videoId }
+                    ?: runCatching { songPlayStatsRepository.get().recentCompletedSeeds(6) }.getOrDefault(emptyList())
+                        .firstOrNull { !it.videoId.isNullOrBlank() && it.videoId != currentTrack.videoId }
+                        ?.let {
+                            com.lastwave.app.data.recommend.AdaptiveRadioSessionTracker.SeedRecord(
+                                title = it.title,
+                                artist = it.artist,
+                                videoId = it.videoId,
+                                recordedAtMs = it.lastPlayedAtMillis,
+                            )
+                        }
+                    ?: return@launch
+
+                val pivotSeedId = candidateSeed.videoId ?: return@launch
+                val rawRelated = runCatching {
+                    recommendationRepository.relatedFor(
+                        seedVideoId = pivotSeedId,
+                        title = candidateSeed.title,
+                        artist = candidateSeed.artist,
+                        limit = 20,
+                    )
+                }.getOrDefault(emptyList())
+                if (rawRelated.isEmpty() || !radioQueueActive || expectedGeneration != playRequestGeneration.get()) return@launch
+
+                val knownVideoIds = playedTracks.mapNotNull { it.videoId?.takeIf(String::isNotBlank) }.toSet()
+                val knownKeys = playedTracks.mapTo(mutableSetOf()) { it.queueKey() }
+                val knownSongKeys = playedTracks.mapTo(mutableSetOf()) {
+                    com.lastwave.app.data.recommend.RecommendationQualityFilter.normalizedTrackKey(it.title, it.artist)
+                }
+
+                val filtered = PureRadioQueue.filterStrictYtmRadioBatch(
+                    excludedSongKeys = exclusions,
+                    incomingTracks = rawRelated.map { it.toPlayableTrack() },
+                    existingVideoIds = knownVideoIds,
+                    existingKeys = knownKeys,
+                    existingSongKeys = knownSongKeys,
+                    recentVideoIds = knownVideoIds,
+                    recentKeys = knownKeys,
+                )
+                val curated = com.lastwave.app.data.recommend.RecommendationQualityFilter.curateAndInterleave(
+                    items = filtered,
+                    titleOf = { it.title },
+                    artistOf = { it.artist },
+                    skippedKeys = skippedKeys,
+                    artistAffinity = affinity,
+                    seedTitle = candidateSeed.title,
+                    maxConsecutiveSameArtist = 1,
+                ).take(14)
+                if (curated.isEmpty()) return@launch
+
+                withContext(Dispatchers.Main.immediate) {
+                    if (!radioQueueActive || !playerDelegate.isInitialized() || expectedGeneration != playRequestGeneration.get()) {
+                        return@withContext
+                    }
+                    val idxNow = player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1)
+                    if (player.mediaItemCount > idxNow + 1) {
+                        player.removeMediaItems(idxNow + 1, player.mediaItemCount)
+                    }
+                    appendToQueueEnd(curated.map(PlayableTrack::toMediaItem))
+                    refresh(player)
+                    preloadNextQueueItem(player.currentMediaItemIndex)
+                    android.util.Log.i(
+                        "MusicPlayer",
+                        "Adaptive radio pivoted mood tail from '${candidateSeed.title}' (${curated.size} tracks)",
+                    )
+                }
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (e: Exception) {
+                android.util.Log.d("MusicPlayer", "Adaptive radio pivot failed cleanly", e)
             } finally {
                 radioQueueMutex.unlock()
             }

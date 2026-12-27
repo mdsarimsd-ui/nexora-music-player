@@ -191,6 +191,16 @@ Java_com_lastwave_app_playback_NativeAudioEngine_nativeSetClarityAtmosBypass(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_lastwave_app_playback_NativeAudioEngine_nativeSetCrossfeedMode(
+    JNIEnv*,
+    jobject,
+    jlong handle,
+    jint mode) {
+    if (fromHandle(handle) == nullptr) return;
+    lastwave::audio::DspProcessor::broadcastCrossfeedMode(mode);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_lastwave_app_playback_NativeAudioEngine_nativeSetBitPerfect(
     JNIEnv*,
     jobject,

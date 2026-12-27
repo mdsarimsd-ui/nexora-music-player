@@ -765,6 +765,11 @@ class SettingsViewModel @Inject constructor(
         settingsPreferences.setClarityAtmosBypass(enabled)
     }
 
+    fun setCrossfeedMode(mode: com.lastwave.app.data.local.CrossfeedMode) = launchSettingsAction("update headphone crossfeed") {
+        settingsPreferences.setCrossfeedMode(mode)
+        applyNativeAudio { it.setCrossfeedMode(mode.id) }
+    }
+
     // ── Loudness normalization (ReplayGain, default OFF) ──
 
     val loudness: StateFlow<com.lastwave.app.playback.LoudnessSettings> = loudnessPrefs.settings

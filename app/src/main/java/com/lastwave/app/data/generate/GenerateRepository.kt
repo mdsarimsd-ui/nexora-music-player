@@ -427,7 +427,14 @@ class GenerateRepository @Inject constructor(
                 }
             }
             val collected = deferreds.awaitAll().flatten()
-            val filtered = deduplicate(filterRecommendationExclusions(collected))
+            val skippedKeys = runCatching { songPlayStatsDao.skippedTrackKeys().toSet() }.getOrDefault(emptySet())
+            val filtered = com.lastwave.app.data.recommend.RecommendationQualityFilter.curateAndInterleave(
+                items = deduplicate(filterRecommendationExclusions(collected)),
+                titleOf = { it.name },
+                artistOf = { it.artist },
+                skippedKeys = skippedKeys,
+                maxConsecutiveSameArtist = 2,
+            )
             if (filtered.isNotEmpty()) return@coroutineScope filtered.take(limit)
         }
         val local = localSeedPool(limit = limit)
@@ -1390,10 +1397,18 @@ class GenerateRepository @Inject constructor(
             } else emptyList()
             deduplicate(tasteSuggestions + youtubeFresh + fallback)
         }
-        val result = filterPlayable(filterRecommendationExclusions(blended)).take(total)
+        val skippedKeys = runCatching { songPlayStatsDao.skippedTrackKeys().toSet() }.getOrDefault(emptySet())
+        val filteredBlended = com.lastwave.app.data.recommend.RecommendationQualityFilter.curateAndInterleave(
+            items = blended,
+            titleOf = { it.name },
+            artistOf = { it.artist },
+            skippedKeys = skippedKeys,
+            maxConsecutiveSameArtist = 2,
+        )
+        val result = filterPlayable(filterRecommendationExclusions(filteredBlended)).take(total)
         if (result.size < total) {
             val pad = fetchLocalFallbackMix(total * 2)
-                .filterNot { it.key in blacklist || result.any { r -> r.key == it.key } }
+                .filterNot { it.key in blacklist || it.key in skippedKeys || result.any { r -> r.key == it.key } }
             (result + pad).take(total)
         } else result
     }

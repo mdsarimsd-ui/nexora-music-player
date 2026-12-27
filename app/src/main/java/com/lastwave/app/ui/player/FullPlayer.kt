@@ -538,6 +538,8 @@ internal fun FullPlayer(
     val spatialSpeedUi by playerViewModel.spatialSpeed.collectAsStateWithLifecycle()
     val spatialIntensityUi by playerViewModel.spatialIntensity.collectAsStateWithLifecycle()
     val spatialRoomSpaceUi by playerViewModel.spatialRoomSpace.collectAsStateWithLifecycle()
+    val spatialVocalFocusUi by playerViewModel.spatialVocalFocus.collectAsStateWithLifecycle()
+    val spatialBeatSyncUi by playerViewModel.spatialBeatSync.collectAsStateWithLifecycle()
     val signalPath by player.signalPath.collectAsStateWithLifecycle()
     val usbDac by player.usbDacState.collectAsStateWithLifecycle()
     var isArtworkDragging by remember(track.videoId, track.title) { mutableStateOf(false) }
@@ -1345,6 +1347,8 @@ internal fun FullPlayer(
                                 speed = spatialSpeedUi,
                                 intensity = spatialIntensityUi,
                                 roomSpace = spatialRoomSpaceUi,
+                                vocalFocus = spatialVocalFocusUi,
+                                beatSync = spatialBeatSyncUi,
                                 isThemeLight = isThemeLight,
                                 bitPerfectBypassActive = signalPath.dspBypassActive,
                                 onInteraction = { spatialPanelTick++ },
@@ -1371,6 +1375,13 @@ internal fun FullPlayer(
                                 onRoomSpaceChange = { value, persist ->
                                     if (persist) playerViewModel.setSpatialRoomSpace(value)
                                     else playerViewModel.previewSpatialRoomSpace(value)
+                                },
+                                onVocalFocusChange = { value, persist ->
+                                    if (persist) playerViewModel.setSpatialVocalFocus(value)
+                                    else playerViewModel.previewSpatialVocalFocus(value)
+                                },
+                                onBeatSyncToggle = { enabled ->
+                                    playerViewModel.setSpatialBeatSync(enabled)
                                 },
                                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
                             )
@@ -1563,6 +1574,8 @@ internal fun FullPlayer(
                                     spatialSpeed = spatialSpeedUi,
                                     spatialIntensity = spatialIntensityUi,
                                     spatialRoomSpace = spatialRoomSpaceUi,
+                                    spatialVocalFocus = spatialVocalFocusUi,
+                                    spatialBeatSync = spatialBeatSyncUi,
                                     bitPerfectBypassActive = signalPath.dspBypassActive,
                                     onSelectSpatialMode = playerViewModel::setSpatialization,
                                     onSelectSpatialPath = playerViewModel::setSpatialPath,
@@ -1577,6 +1590,13 @@ internal fun FullPlayer(
                                     onSpatialRoomSpaceChange = { value, persist ->
                                         if (persist) playerViewModel.setSpatialRoomSpace(value)
                                         else playerViewModel.previewSpatialRoomSpace(value)
+                                    },
+                                    onSpatialVocalFocusChange = { value, persist ->
+                                        if (persist) playerViewModel.setSpatialVocalFocus(value)
+                                        else playerViewModel.previewSpatialVocalFocus(value)
+                                    },
+                                    onSpatialBeatSyncToggle = { enabled ->
+                                        playerViewModel.setSpatialBeatSync(enabled)
                                     },
                                 )
                             } else {

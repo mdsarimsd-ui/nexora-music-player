@@ -777,10 +777,12 @@ class FeedRepository @Inject constructor(
                 emptyList()
             }
         } else emptyList()
-        val becauseTracks = diversify(
-            (radioTracks.ifEmpty { radioFallback }).distinctBy { it.videoId.ifBlank { it.title + "|" + it.artist } },
-            YouTubeMusicTrack::artist,
-            maxPerArtist = 2,
+        val becauseTracks = com.lastwave.app.data.recommend.RecommendationQualityFilter.curateAndInterleave(
+            items = radioTracks.ifEmpty { radioFallback },
+            titleOf = { it.title },
+            artistOf = { it.artist },
+            seedTitle = radioSeed?.title,
+            maxConsecutiveSameArtist = 2,
         ).take(15)
         val becauseSection = becauseTracks
             .takeIf { it.isNotEmpty() }
@@ -869,7 +871,12 @@ class FeedRepository @Inject constructor(
             ytSuggestedPlaylists = homePlaylists.filter { it.id != "LM" }.take(12),
             spotlight = spotlight,
             quickTiles = quickTiles,
-            quickPicks = quickPicks,
+            quickPicks = com.lastwave.app.data.recommend.RecommendationQualityFilter.curateAndInterleave(
+                items = quickPicks,
+                titleOf = { it.title },
+                artistOf = { it.artist },
+                maxConsecutiveSameArtist = 2,
+            ),
             newReleases = newReleases,
             charts = charts,
             mixes = emptyList(),

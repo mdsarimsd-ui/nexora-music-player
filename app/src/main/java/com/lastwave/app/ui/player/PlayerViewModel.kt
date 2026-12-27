@@ -413,14 +413,20 @@ class PlayerViewModel @Inject constructor(
                 val speed = spatializerPreferences.speedFor(globalSpatialKey).first()
                 val intensity = spatializerPreferences.intensityFor(globalSpatialKey).first()
                 val space = spatializerPreferences.roomSpaceFor(globalSpatialKey).first()
+                val vocal = spatializerPreferences.vocalFocusFor(globalSpatialKey).first()
+                val beat = spatializerPreferences.beatSyncFor(globalSpatialKey).first()
                 _spatialPath.value = path
                 _spatialSpeed.value = speed
                 _spatialIntensity.value = intensity
                 _spatialRoomSpace.value = space
+                _spatialVocalFocus.value = vocal
+                _spatialBeatSync.value = beat
                 player.setSpatialPath(path)
                 player.setSpatialSpeed(speed)
                 player.setSpatialIntensity(intensity)
                 player.setSpatialRoomSpace(space)
+                player.setSpatialVocalFocus(vocal)
+                player.setSpatialBeatSync(beat)
             }
         }
     }
@@ -441,6 +447,10 @@ class PlayerViewModel @Inject constructor(
     val spatialIntensity = _spatialIntensity.asStateFlow()
     private val _spatialRoomSpace = MutableStateFlow(0.65f)
     val spatialRoomSpace = _spatialRoomSpace.asStateFlow()
+    private val _spatialVocalFocus = MutableStateFlow(0.65f)
+    val spatialVocalFocus = _spatialVocalFocus.asStateFlow()
+    private val _spatialBeatSync = MutableStateFlow(false)
+    val spatialBeatSync = _spatialBeatSync.asStateFlow()
 
     /** Picks the movement path the 8D / 16D source travels; saved globally. */
     fun setSpatialPath(path: com.lastwave.app.playback.SpatialPath) {
@@ -483,6 +493,25 @@ class PlayerViewModel @Inject constructor(
 
     fun previewSpatialRoomSpace(space: Float) {
         player.setSpatialRoomSpace(space.coerceIn(0f, 1f))
+    }
+
+    /** Sets lead-vocal foreground presence & clarity (0 natural .. 1 boosted); saved globally. */
+    fun setSpatialVocalFocus(focus: Float) {
+        val clamped = focus.coerceIn(0f, 1f)
+        _spatialVocalFocus.value = clamped
+        player.setSpatialVocalFocus(clamped)
+        viewModelScope.launch { spatializerPreferences.setVocalFocus(globalSpatialKey, clamped) }
+    }
+
+    fun previewSpatialVocalFocus(focus: Float) {
+        player.setSpatialVocalFocus(focus.coerceIn(0f, 1f))
+    }
+
+    /** Toggles beat-synchronized 8D / 16D orbit velocity & depth modulation; saved globally. */
+    fun setSpatialBeatSync(enabled: Boolean) {
+        _spatialBeatSync.value = enabled
+        player.setSpatialBeatSync(enabled)
+        viewModelScope.launch { spatializerPreferences.setBeatSync(globalSpatialKey, enabled) }
     }
 
     // Account controls project the same state as the heart. A second status read

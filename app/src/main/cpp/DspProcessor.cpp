@@ -108,6 +108,23 @@ std::vector<DspProcessor*>& clarityRegistry() {
     return instances;
 }
 
+struct CrossfeedSpec {
+    double cutoffHz;
+    double levelDb;
+};
+
+CrossfeedSpec crossfeedSpecForMode(int mode) noexcept {
+    switch (mode) {
+        case DspProcessor::kCrossfeedSubtle:
+            return {700.0, 9.5};
+        case DspProcessor::kCrossfeedWarm:
+            return {650.0, 3.0};
+        case DspProcessor::kCrossfeedStudio:
+        default:
+            return {700.0, 4.5};
+    }
+}
+
 }  // namespace
 
 DspProcessor::DspProcessor() noexcept {
@@ -170,7 +187,13 @@ void DspProcessor::configure(double sampleRate) noexcept {
     monoBassFold2_ = Biquad::highPass(sampleRate_, 130.0, 0.7071067811865476);
     // 8. Harmonic air exciter: 6000 Hz highpass to isolate highs for tape-style harmonic sheen
     airExciterFilter_ = Biquad::highPass(sampleRate_, 6000.0, 0.7071067811865476);
-    crossfeed_.configure(sampleRate_, 700.0, 4.5);
+    appliedCrossfeedMode_ = targetCrossfeedMode_.load(std::memory_order_acquire);
+    const CrossfeedSpec cfSpec = crossfeedSpecForMode(appliedCrossfeedMode_);
+    crossfeed_.configure(sampleRate_, cfSpec.cutoffHz, cfSpec.levelDb);
+    currentCrossfeedMix_ = (appliedCrossfeedMode_ != kCrossfeedOff &&
+        !atmosBypassEnabled_.load(std::memory_order_acquire))
+        ? 1.0F
+        : 0.0F;
     rampPerFrame_ = static_cast<float>(1.0 / (sampleRate_ * 0.050));
     equalizerGainSmoothing_ = static_cast<float>(1.0 - std::exp(
         -static_cast<double>(kEqCoefficientIntervalFrames) / (sampleRate_ * 0.010)));
@@ -343,6 +366,19 @@ void DspProcessor::broadcastClarityAtmosBypass(bool bypass) {
     }
 }
 
+void DspProcessor::setCrossfeedMode(int mode) noexcept {
+    targetCrossfeedMode_.store(
+        std::clamp(mode, kCrossfeedOff, kCrossfeedWarm),
+        std::memory_order_release);
+}
+
+void DspProcessor::broadcastCrossfeedMode(int mode) {
+    std::lock_guard<std::mutex> registryLock(clarityRegistryMutex());
+    for (auto* instance : clarityRegistry()) {
+        if (instance != nullptr) instance->setCrossfeedMode(mode);
+    }
+}
+
 void DspProcessor::applyClarityTrim(std::size_t stage, float trimDb) noexcept {
     const double trim = static_cast<double>(trimDb);
     switch (stage) {
@@ -403,6 +439,15 @@ void DspProcessor::process(
     const float target = (targetEnabled_.load(std::memory_order_acquire) && !atmosBypassed)
         ? 1.0F
         : 0.0F;
+    const int targetCrossfeedMode = (channelCount == 2 && !atmosBypassed)
+        ? targetCrossfeedMode_.load(std::memory_order_acquire)
+        : kCrossfeedOff;
+    if (targetCrossfeedMode != kCrossfeedOff && targetCrossfeedMode != appliedCrossfeedMode_) {
+        appliedCrossfeedMode_ = targetCrossfeedMode;
+        const CrossfeedSpec cfSpec = crossfeedSpecForMode(targetCrossfeedMode);
+        crossfeed_.configure(sampleRate_, cfSpec.cutoffHz, cfSpec.levelDb);
+    }
+    const float targetCrossfeedMix = (targetCrossfeedMode != kCrossfeedOff) ? 1.0F : 0.0F;
     const bool peakProtectionEnabled = peakProtectionEnabled_.load(std::memory_order_acquire);
     const auto equalizerRevision = targetEqualizerRevision_.load(std::memory_order_acquire);
     if (equalizerRevision != appliedEqualizerRevision_) {
@@ -423,8 +468,10 @@ void DspProcessor::process(
         }
     }
     const bool enhancementTargeted = target > 0.0F ||
-        targetEqualizerHasGain;
+        targetEqualizerHasGain ||
+        targetCrossfeedMix > 0.0F;
     const bool enhancementStateActive = currentWet_ > 0.0F ||
+        currentCrossfeedMix_ > 0.0F ||
         activeEqualizerBands_ != 0U ||
         std::abs(currentPreampGain_ - 1.0F) >= 0.00001F ||
         std::abs(limiterGain_ - 1.0F) >= 0.00001F;
@@ -435,6 +482,7 @@ void DspProcessor::process(
         (enhancementTargeted || enhancementStateActive);
     const bool controlsBypassed = !enhancementTargeted && !protectionRequired;
     const bool stateBypassed = currentWet_ == 0.0F &&
+        currentCrossfeedMix_ == 0.0F &&
         activeEqualizerBands_ == 0U &&
         std::abs(currentPreampGain_ - 1.0F) < 0.00001F &&
         std::abs(limiterGain_ - 1.0F) < 0.00001F;
@@ -450,6 +498,11 @@ void DspProcessor::process(
             currentWet_ = std::min(target, currentWet_ + rampPerFrame_);
         } else if (currentWet_ > target) {
             currentWet_ = std::max(target, currentWet_ - rampPerFrame_);
+        }
+        if (currentCrossfeedMix_ < targetCrossfeedMix) {
+            currentCrossfeedMix_ = std::min(targetCrossfeedMix, currentCrossfeedMix_ + rampPerFrame_);
+        } else if (currentCrossfeedMix_ > targetCrossfeedMix) {
+            currentCrossfeedMix_ = std::max(targetCrossfeedMix, currentCrossfeedMix_ - rampPerFrame_);
         }
         // Clarity wet/dry mix follows the same 50 ms ramp so mix and preset
         // moves never click. At the default 1.0 the factor stays exactly
@@ -652,6 +705,13 @@ void DspProcessor::process(
             outputLeft += (wetLeft - dryLeft) * clarityMix;
             outputRight += (wetRight - dryRight) * clarityMix;
         }
+        if (channelCount == 2 && currentCrossfeedMix_ > 0.0F) {
+            float cfLeft = outputLeft;
+            float cfRight = outputRight;
+            crossfeed_.process(cfLeft, cfRight);
+            outputLeft += (cfLeft - outputLeft) * currentCrossfeedMix_;
+            outputRight += (cfRight - outputRight) * currentCrossfeedMix_;
+        }
 
         // Analog soft-knee saturation: provides clean headroom without squashing the track
         auto softSaturate = [](float x) noexcept -> float {
@@ -716,8 +776,10 @@ void DspProcessor::process(
         monoBassFilter_.clear();
         monoBassFold2_.clear();
         airExciterFilter_.clear();
-        crossfeed_.clear();
         clarityChainActive_ = false;
+    }
+    if (targetCrossfeedMix == 0.0F && currentCrossfeedMix_ == 0.0F) {
+        crossfeed_.clear();
     }
 }
 

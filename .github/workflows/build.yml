@@ -3,6 +3,7 @@ name: Build Nexora APK
 on:
   push:
     branches: [ main, master, 'feat/**', 'feature/**' ]
+    tags: [ 'v*' ]
     paths-ignore:
       - '**.md'
       - 'Screenshot/**'
@@ -14,11 +15,24 @@ on:
       - 'Screenshot/**'
       - '**.yml'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release for AppUpdateManager auto-updates'
+        type: boolean
+        required: false
+        default: false
+      release_notes:
+        description: 'Optional markdown notes shown in the in-app Update Arrived dialog'
+        type: string
+        required: false
+        default: ''
 
 jobs:
   build:
     name: Build Release APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
       ADDON_CLIENT_SECRET: ${{ secrets.ADDON_CLIENT_SECRET }}
@@ -122,3 +136,28 @@ jobs:
           name: Nexora-v${{ steps.prep_apk.outputs.version }}-APK
           path: final_apk/*
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ steps.prep_apk.outputs.version }}
+          TITLE: Nexora v${{ steps.prep_apk.outputs.version }}
+          NOTES: ${{ inputs.release_notes }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" final_apk/*.apk final_apk/SHA256SUMS.txt --clobber
+          elif [ -n "$NOTES" ]; then
+            printf "%s\n" "$NOTES" > release_notes.md
+            gh release create "$TAG" final_apk/*.apk final_apk/SHA256SUMS.txt \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --latest \
+              --notes-file release_notes.md
+          else
+            gh release create "$TAG" final_apk/*.apk final_apk/SHA256SUMS.txt \
+              --target "$GITHUB_SHA" \
+              --title "$TITLE" \
+              --latest \
+              --generate-notes
+          fi

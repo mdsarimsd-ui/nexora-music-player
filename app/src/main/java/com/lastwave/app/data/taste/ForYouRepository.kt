@@ -48,14 +48,33 @@ class ForYouRepository @Inject constructor(
                 daysIdle <= 120L -> 1.00f
                 else -> 0.82f
             }
-            val core = sqrt(entry.totalPlayTimeMs.toFloat()) / 60_000f + entry.playCount * 1.5f
-            scored += entry to core * rediscovery
+            if (!com.lastwave.app.data.recommend.RecommendationQualityFilter.isJunkSuggestionTitle(entry.title)) {
+                val listenedMinutes = entry.totalPlayTimeMs.coerceAtLeast(0L) / 60_000f
+                val core = sqrt(listenedMinutes) + entry.playCount * 1.5f
+                scored += entry to core * rediscovery
+            }
         }
 
-        return scored
+        val seenCanonical = HashSet<String>(scored.size)
+        val dedupedTop = scored
             .sortedByDescending { it.second }
+            .asSequence()
+            .map { it.first }
+            .filter { entry ->
+                val canonical = "${com.lastwave.app.data.recommend.RecommendationQualityFilter.canonicalTitle(entry.title)}|" +
+                    com.lastwave.app.data.recommend.RecommendationQualityFilter.primaryArtistKey(entry.artist)
+                seenCanonical.add(canonical)
+            }
+            .take(limit * 2)
+            .toList()
+
+        return com.lastwave.app.data.recommend.RecommendationQualityFilter.interleaveByArtist(
+            items = dedupedTop,
+            artistOf = { it.artist },
+            maxConsecutive = 2,
+        )
             .take(limit)
-            .map { (entry, _) ->
+            .map { entry ->
                 HomeTrack(
                     name = entry.title,
                     artist = entry.artist,

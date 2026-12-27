@@ -970,7 +970,8 @@ class NativeProcessingAudioSink(
                 val x = output.getFloat(p)
                 if (x > 0.95f || x < -0.95f) {
                     val a = kotlin.math.abs(x)
-                    val bent = 0.95f + (a - 0.95f) / (1f + (a - 0.95f) * 12f)
+                    // Continuous C1 soft knee asymptotically bounded at 0.999 (< 0 dBFS).
+                    val bent = 0.95f + 0.049f * kotlin.math.tanh((a - 0.95f) / 0.049f)
                     output.putFloat(p, kotlin.math.sign(x) * bent)
                 }
                 p += Float.SIZE_BYTES
@@ -1761,6 +1762,7 @@ class NativeProcessingAudioSink(
     override fun flush() {
         directEq.reset()
         spatializer.reset()
+        bassBoost?.reset()
         virtualizer?.reset()
         directEqBuffer = null
         eqCopySource = null
@@ -1809,6 +1811,7 @@ class NativeProcessingAudioSink(
     override fun reset() {
         directEq.reset()
         spatializer.reset()
+        bassBoost?.reset()
         virtualizer?.reset()
         directEqBuffer = null
         eqCopySource = null

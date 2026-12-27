@@ -221,4 +221,39 @@ class RecommendationRepositoryTest {
         assertThat(result).containsExactly(youtubeTrackFallback)
         coVerify(exactly = 0) { spotify.recommendationsFor(any(), any(), any(), any()) }
     }
+
+    @Test
+    fun repeatedSpotifyMatch_usesLruCacheWithoutDuplicateInnerTubeLookups() = runTest {
+        val repo = repository(RecommendationSource.SPOTIFY, connected = true)
+        val candidates = listOf(
+            SpotifyWebSearchResponse.TracksContainer.TrackItem(id = "sp1", name = "Song 1", duration_ms = 200_000L, artists = listOf(SpotifyWebSearchResponse.TracksContainer.TrackItem.ArtistItem("Artist 1"))),
+            SpotifyWebSearchResponse.TracksContainer.TrackItem(id = "sp2", name = "Song 2", duration_ms = 210_000L, artists = listOf(SpotifyWebSearchResponse.TracksContainer.TrackItem.ArtistItem("Artist 2"))),
+            SpotifyWebSearchResponse.TracksContainer.TrackItem(id = "sp3", name = "Song 3", duration_ms = 220_000L, artists = listOf(SpotifyWebSearchResponse.TracksContainer.TrackItem.ArtistItem("Artist 3"))),
+        )
+        coEvery { spotify.recommendationsFor(any(), any(), any(), any()) } returns candidates
+        coEvery { innerTube.findBestMatchOrNull("Song 1", any(), any(), any()) } returns youtubeTrack1
+        coEvery { innerTube.findBestMatchOrNull("Song 2", any(), any(), any()) } returns youtubeTrack2
+        coEvery { innerTube.findBestMatchOrNull("Song 3", any(), any(), any()) } returns youtubeTrack3
+
+        val first = repo.relatedFor(seedVideoId = "seed", title = "Seed", artist = "Artist")
+        val second = repo.relatedFor(seedVideoId = "seed2", title = "Seed 2", artist = "Artist 2")
+
+        assertThat(first).containsExactly(youtubeTrack1, youtubeTrack2, youtubeTrack3).inOrder()
+        assertThat(second).containsExactly(youtubeTrack1, youtubeTrack2, youtubeTrack3).inOrder()
+        coVerify(exactly = 1) { innerTube.findBestMatchOrNull("Song 1", "Artist 1", false, 200_000L) }
+    }
+
+    @Test
+    fun junkSuggestionsFromGraphOrSpotify_areDroppedUnlessSeedMatches() = runTest {
+        val repo = repository(RecommendationSource.YOUTUBE_MUSIC, connected = false)
+        val junkTrack = YouTubeMusicTrack(videoId = "ytJunk", title = "Song 1 (Slowed + Reverb)", artist = "Artist 1")
+        val duplicateOfficial = YouTubeMusicTrack(videoId = "ytDup", title = "Song 1 (Official Video)", artist = "Artist 1")
+        coEvery {
+            relatedGraph.relatedFor("seed", 20, prefetchStreams = false)
+        } returns listOf(youtubeTrack1, junkTrack, duplicateOfficial, youtubeTrack2)
+
+        val result = repo.relatedFor(seedVideoId = "seed", title = "Clean Seed", artist = "Artist")
+
+        assertThat(result).containsExactly(youtubeTrack1, youtubeTrack2).inOrder()
+    }
 }

@@ -63,8 +63,11 @@ class GenerateRepository @Inject constructor(
     private val lastFmRequestGate = Semaphore(5)
     private val exclusionMutex = Mutex()
     private val savedPlaylistKeysMutex = Mutex()
+    private val playStatsCacheMutex = Mutex()
     @Volatile private var exclusionKeysCache: Set<String>? = null
     @Volatile private var savedPlaylistKeysCache: Set<String>? = null
+    @Volatile private var skippedKeysCache: Pair<Long, Set<String>>? = null
+    @Volatile private var artistAffinityCache: Pair<Long, Map<String, Float>>? = null
 
     init {
         requestScope.launch {
@@ -427,12 +430,14 @@ class GenerateRepository @Inject constructor(
                 }
             }
             val collected = deferreds.awaitAll().flatten()
-            val skippedKeys = runCatching { songPlayStatsDao.skippedTrackKeys().toSet() }.getOrDefault(emptySet())
+            val skippedKeys = skippedTrackKeys()
+            val artistAffinity = artistCompletionAffinity()
             val filtered = com.lastwave.app.data.recommend.RecommendationQualityFilter.curateAndInterleave(
                 items = deduplicate(filterRecommendationExclusions(collected)),
                 titleOf = { it.name },
                 artistOf = { it.artist },
                 skippedKeys = skippedKeys,
+                artistAffinity = artistAffinity,
                 maxConsecutiveSameArtist = 2,
             )
             if (filtered.isNotEmpty()) return@coroutineScope filtered.take(limit)
@@ -539,6 +544,44 @@ class GenerateRepository @Inject constructor(
         if (tracks.isEmpty()) return emptyList()
         val exclusions = recommendationExclusionKeys()
         return tracks.filterNot { it.key in exclusions }
+    }
+
+    /** Cached skip-heavy keys (>=2 skips & majority skip ratio), refreshed every 60s. */
+    suspend fun skippedTrackKeys(): Set<String> {
+        val now = System.currentTimeMillis()
+        skippedKeysCache?.takeIf { now - it.first < 60_000L }?.let { return it.second }
+        return playStatsCacheMutex.withLock {
+            val freshNow = System.currentTimeMillis()
+            skippedKeysCache?.takeIf { freshNow - it.first < 60_000L }?.let { return@withLock it.second }
+            val keys = runCatching { songPlayStatsDao.skippedTrackKeys().toSet() }.getOrDefault(emptySet())
+            skippedKeysCache = freshNow to keys
+            keys
+        }
+    }
+
+    /** Cached primary-artist completion affinity [0f..1.5f] derived from 90-day local play stats. */
+    suspend fun artistCompletionAffinity(): Map<String, Float> {
+        val now = System.currentTimeMillis()
+        artistAffinityCache?.takeIf { now - it.first < 60_000L }?.let { return it.second }
+        return playStatsCacheMutex.withLock {
+            val freshNow = System.currentTimeMillis()
+            artistAffinityCache?.takeIf { freshNow - it.first < 60_000L }?.let { return@withLock it.second }
+            val since = freshNow - 90L * 86_400_000L
+            val rows = runCatching { songPlayStatsDao.mostPlayedSince(since, 250) }.getOrDefault(emptyList())
+            val raw = HashMap<String, Float>()
+            for (row in rows) {
+                val artistKey = com.lastwave.app.data.recommend.RecommendationQualityFilter.primaryArtistKey(row.artist)
+                if (artistKey.isEmpty()) continue
+                if (row.playCount <= 0 && row.totalPlayTimeMs < 60_000L) continue
+                val mins = row.totalPlayTimeMs.coerceAtLeast(0L) / 60_000f
+                val score = kotlin.math.sqrt(mins) * 0.25f + row.playCount * 0.2f - row.skipCount * 0.35f
+                if (score > 0f) raw[artistKey] = (raw[artistKey] ?: 0f) + score
+            }
+            val peak = raw.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f
+            val mapped = raw.mapValues { (_, v) -> (v / peak * 1.25f).coerceIn(0f, 1.5f) }
+            artistAffinityCache = freshNow to mapped
+            mapped
+        }
     }
 
     suspend fun clearRecommendationExclusions() = exclusionMutex.withLock {
@@ -1397,12 +1440,14 @@ class GenerateRepository @Inject constructor(
             } else emptyList()
             deduplicate(tasteSuggestions + youtubeFresh + fallback)
         }
-        val skippedKeys = runCatching { songPlayStatsDao.skippedTrackKeys().toSet() }.getOrDefault(emptySet())
+        val skippedKeys = skippedTrackKeys()
+        val artistAffinity = artistCompletionAffinity()
         val filteredBlended = com.lastwave.app.data.recommend.RecommendationQualityFilter.curateAndInterleave(
             items = blended,
             titleOf = { it.name },
             artistOf = { it.artist },
             skippedKeys = skippedKeys,
+            artistAffinity = artistAffinity,
             maxConsecutiveSameArtist = 2,
         )
         val result = filterPlayable(filterRecommendationExclusions(filteredBlended)).take(total)

@@ -30,17 +30,18 @@ class BassBoostStage(
     settings: Flow<EqualizerSettings>,
     scope: CoroutineScope,
 ) {
-    @Volatile private var targetGainDb = 0f
+    @Volatile private var targetStrength = 0f
+    private var smoothedStrength = 0f
     private var appliedGainDb = 0f
-    private var strength = 0f
 
     private var sampleRateHz = 0
+
+    // Low-shelf EQ on L/R (100 Hz, Q = 0.707, up to +4 dB).
     private var b0 = 1f
     private var b1 = 0f
     private var b2 = 0f
     private var a1 = 0f
     private var a2 = 0f
-
     private var x1L = 0f
     private var x2L = 0f
     private var y1L = 0f
@@ -50,19 +51,64 @@ class BassBoostStage(
     private var y1R = 0f
     private var y2R = 0f
 
+    // 120 Hz 2nd-order Butterworth LPF extracting ONLY bass for transient punch & harmonics
+    // so midrange vocals and treble never get intermodulation distortion or snare pumping.
+    private var lpB0 = 0f
+    private var lpB1 = 0f
+    private var lpB2 = 0f
+    private var lpA1 = 0f
+    private var lpA2 = 0f
+    private var lpX1 = 0f
+    private var lpX2 = 0f
+    private var lpY1 = 0f
+    private var lpY2 = 0f
+
+    // One-pole 35 Hz DC blocker & 250 Hz LPF shaping the generated virtual bass harmonics.
+    private var dcPrevIn = 0f
+    private var dcPrevOut = 0f
+    private var dcCoef = 0.995f
+    private var harmLpState = 0f
+    private var harmLpAlpha = 0.03f
+
     private var fastEnv = 0f
     private var slowEnv = 0f
     private var punch = 0f
     private var fastDecay = 0.9965f
-    private var slowRise = 0.00002f
+    private var slowRise = 0.00008f
 
     init {
         scope.launch {
             settings.collect { s ->
-                strength = s.bassStrength.coerceIn(0, 100) / 100f
-                targetGainDb = if (s.bassEnabled && strength > 0f) strength * 4f else 0f
+                val raw = s.bassStrength.coerceIn(0, 100) / 100f
+                targetStrength = if (s.bassEnabled && raw > 0f) raw else 0f
             }
         }
+    }
+
+    fun reset() {
+        x1L = 0f; x2L = 0f; y1L = 0f; y2L = 0f
+        x1R = 0f; x2R = 0f; y1R = 0f; y2R = 0f
+        lpX1 = 0f; lpX2 = 0f; lpY1 = 0f; lpY2 = 0f
+        dcPrevIn = 0f; dcPrevOut = 0f; harmLpState = 0f
+        fastEnv = 0f; slowEnv = 0f; punch = 0f
+    }
+
+    private fun configureSampleRate(sr: Int) {
+        sampleRateHz = sr
+        fastDecay = Math.exp(-1.0 / (0.008 * sr)).toFloat()
+        slowRise = (1.0 / (0.250 * sr)).toFloat()
+        dcCoef = Math.exp(-2.0 * Math.PI * HARMONIC_DC_BLOCK_HZ / sr).toFloat()
+        harmLpAlpha = (1.0 - Math.exp(-2.0 * Math.PI * HARMONIC_LP_HZ / sr)).toFloat()
+
+        val wLp = (2.0 * Math.PI * BASS_EXTRACT_HZ / sr).toFloat()
+        val cosLp = kotlin.math.cos(wLp)
+        val alphaLp = kotlin.math.sin(wLp) * 0.5f * kotlin.math.sqrt(2f)
+        val a0Lp = 1f + alphaLp
+        lpB0 = ((1f - cosLp) * 0.5f) / a0Lp
+        lpB1 = (1f - cosLp) / a0Lp
+        lpB2 = lpB0
+        lpA1 = (-2f * cosLp) / a0Lp
+        lpA2 = (1f - alphaLp) / a0Lp
     }
 
     private fun rebuildCoefficients(gainDb: Float) {
@@ -82,26 +128,41 @@ class BassBoostStage(
     }
 
     fun process(output: ByteBuffer, channelCount: Int, sampleRateHz: Int) {
-        if (sampleRateHz <= 0) return
+        if (sampleRateHz <= 0 || channelCount <= 0) return
         if (sampleRateHz != this.sampleRateHz) {
-            this.sampleRateHz = sampleRateHz
-            fastDecay = Math.exp(-1.0 / (0.006 * sampleRateHz)).toFloat()
-            slowRise = (1.0 / (0.250 * sampleRateHz)).toFloat()
+            configureSampleRate(sampleRateHz)
             rebuildCoefficients(appliedGainDb)
         }
+        val frames = (output.remaining() / (channelCount * Float.SIZE_BYTES)).coerceAtLeast(1)
+        val dtSec = frames.toDouble() / sampleRateHz
+        val rampAlpha = (1.0 - kotlin.math.exp(-dtSec / 0.06)).toFloat().coerceIn(0.02f, 1.0f)
+
+        val goalStrength = targetStrength
+        if (kotlin.math.abs(goalStrength - smoothedStrength) > 0.002f) {
+            smoothedStrength += (goalStrength - smoothedStrength) * rampAlpha
+        } else {
+            smoothedStrength = goalStrength
+        }
+        val targetGainDb = smoothedStrength * MAX_SHELF_GAIN_DB
+        if (kotlin.math.abs(targetGainDb - appliedGainDb) > 0.02f) {
+            appliedGainDb += (targetGainDb - appliedGainDb) * rampAlpha
+            rebuildCoefficients(appliedGainDb)
+        } else {
+            appliedGainDb = targetGainDb
+        }
+
+        val active = smoothedStrength > 0.002f || appliedGainDb > 0.02f || targetStrength > 0.002f
+        if (!active) {
+            if (fastEnv != 0f || slowEnv != 0f || y1L != 0f || y1R != 0f) reset()
+            return
+        }
+
+        val s = smoothedStrength
+        val punchScale = s * 0.14f
+        val harmAmount = 0.035f * s
+        // Smooth headroom trim prevents sudden level step when toggling off cleanly.
+        val makeupTrim = 1f - 0.04f * s
         val isStereo = channelCount == 2
-
-        // Slide the shelf gain toward its target; at roughly one step per
-        // buffer this takes about half a second and never clicks.
-        if (kotlin.math.abs(targetGainDb - appliedGainDb) > 0.05f) {
-            appliedGainDb += (targetGainDb - appliedGainDb) * 0.06f
-            rebuildCoefficients(appliedGainDb)
-        }
-        val boosting = appliedGainDb > 0.05f || targetGainDb > 0.05f
-        if (!boosting) return
-
-        val punchStrength = strength
-        val harmonicAmount = 0.02f * strength
         val originalOrder = output.order()
         try {
             output.order(ByteOrder.LITTLE_ENDIAN)
@@ -117,22 +178,27 @@ class BassBoostStage(
                     val shelfR = b0 * r + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R
                     x2R = x1R; x1R = r; y2R = y1R; y1R = shelfR
 
-                    // Beat punch: fast envelope vs slow envelope on the low band.
-                    val low = (shelfL + shelfR) * 0.5f
-                    val absLow = kotlin.math.abs(low)
+                    val mono = (shelfL + shelfR) * 0.5f
+                    val bandLow = lpB0 * mono + lpB1 * lpX1 + lpB2 * lpX2 - lpA1 * lpY1 - lpA2 * lpY2
+                    lpX2 = lpX1; lpX1 = mono; lpY2 = lpY1; lpY1 = bandLow
+
+                    val absLow = kotlin.math.abs(bandLow)
                     fastEnv = if (absLow > fastEnv) absLow else absLow + (fastEnv - absLow) * fastDecay
                     slowEnv += (fastEnv - slowEnv) * slowRise
-                    val onset = (fastEnv - slowEnv).coerceAtLeast(0f) / (slowEnv + 0.05f)
-                    punch += ((onset.coerceAtMost(1.0f) * 0.35f) - punch) * 0.10f
-                    val extra = 1f + punch * punchStrength * 0.05f
+                    val onset = (fastEnv - slowEnv).coerceAtLeast(0f) / (slowEnv + 0.04f)
+                    punch += ((onset.coerceAtMost(1.0f) * 0.45f) - punch) * 0.10f
+                    val punchAdd = bandLow * (punch * punchScale)
 
-                    // Soft second harmonic of the low band.
-                    val harm = low * kotlin.math.abs(low) * harmonicAmount
+                    // Asymmetric virtual-bass harmonic from sub-120 Hz only, DC-blocked & band-limited.
+                    val rawHarm = bandLow * absLow * harmAmount
+                    val dcFreeHarm = rawHarm - dcPrevIn + dcCoef * dcPrevOut
+                    dcPrevIn = rawHarm
+                    dcPrevOut = dcFreeHarm
+                    harmLpState += (dcFreeHarm - harmLpState) * harmLpAlpha
 
-                    val outL = (shelfL * extra + harm * 0.8f) * 0.92f
-                    val outR = (shelfR * extra + harm * 0.8f) * 0.92f
-                    output.putFloat(p, outL)
-                    output.putFloat(p + Float.SIZE_BYTES, outR)
+                    val extraLow = punchAdd + harmLpState
+                    output.putFloat(p, (shelfL + extraLow) * makeupTrim)
+                    output.putFloat(p + Float.SIZE_BYTES, (shelfR + extraLow) * makeupTrim)
                     p += 2 * Float.SIZE_BYTES
                 }
             } else {
@@ -140,15 +206,24 @@ class BassBoostStage(
                     val x = output.getFloat(p)
                     val shelf = b0 * x + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
                     x2L = x1L; x1L = x; y2L = y1L; y1L = shelf
-                    val absLow = kotlin.math.abs(shelf)
+
+                    val bandLow = lpB0 * shelf + lpB1 * lpX1 + lpB2 * lpX2 - lpA1 * lpY1 - lpA2 * lpY2
+                    lpX2 = lpX1; lpX1 = shelf; lpY2 = lpY1; lpY1 = bandLow
+
+                    val absLow = kotlin.math.abs(bandLow)
                     fastEnv = if (absLow > fastEnv) absLow else absLow + (fastEnv - absLow) * fastDecay
                     slowEnv += (fastEnv - slowEnv) * slowRise
-                    val onset = (fastEnv - slowEnv).coerceAtLeast(0f) / (slowEnv + 0.05f)
-                    punch += ((onset.coerceAtMost(1.0f) * 0.35f) - punch) * 0.10f
-                    val extra = 1f + punch * punchStrength * 0.05f
-                    val harm = shelf * kotlin.math.abs(shelf) * harmonicAmount
-                    val out = (shelf * extra + harm) * 0.92f
-                    output.putFloat(p, out)
+                    val onset = (fastEnv - slowEnv).coerceAtLeast(0f) / (slowEnv + 0.04f)
+                    punch += ((onset.coerceAtMost(1.0f) * 0.45f) - punch) * 0.10f
+                    val punchAdd = bandLow * (punch * punchScale)
+
+                    val rawHarm = bandLow * absLow * harmAmount
+                    val dcFreeHarm = rawHarm - dcPrevIn + dcCoef * dcPrevOut
+                    dcPrevIn = rawHarm
+                    dcPrevOut = dcFreeHarm
+                    harmLpState += (dcFreeHarm - harmLpState) * harmLpAlpha
+
+                    output.putFloat(p, (shelf + punchAdd + harmLpState) * makeupTrim)
                     p += Float.SIZE_BYTES
                 }
             }
@@ -159,6 +234,9 @@ class BassBoostStage(
 
     private companion object {
         const val BASS_SHELF_HZ = 100f
-
+        const val MAX_SHELF_GAIN_DB = 4f
+        const val BASS_EXTRACT_HZ = 120f
+        const val HARMONIC_DC_BLOCK_HZ = 35f
+        const val HARMONIC_LP_HZ = 250f
     }
 }

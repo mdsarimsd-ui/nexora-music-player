@@ -6,6 +6,7 @@ import com.lastwave.app.data.generate.GeneratedTrack
 import com.lastwave.app.data.generate.TasteProfileProvider
 import com.lastwave.app.data.music.InnerTubeMusicApi
 import com.lastwave.app.data.music.YouTubeMusicTrack
+import com.lastwave.app.data.recommend.RecommendationQualityFilter
 import com.lastwave.app.data.recommend.RecommendationRepository
 import com.lastwave.app.data.ytmusic.YtMusicAuthManager
 import kotlinx.coroutines.Dispatchers
@@ -68,8 +69,18 @@ class DiscoverRepository @Inject constructor(
 
     fun getCachedFeed(): List<GeneratedTrack> = _feed.value
 
+    private suspend fun filterDiscoverTracks(tracks: List<GeneratedTrack>): List<GeneratedTrack> {
+        val excludedFiltered = generateRepository.filterRecommendationExclusions(tracks)
+        if (excludedFiltered.isEmpty()) return emptyList()
+        val skippedKeys = generateRepository.skippedTrackKeys()
+        return excludedFiltered.filterNot { track ->
+            RecommendationQualityFilter.isJunkSuggestionTitle(track.name) ||
+                RecommendationQualityFilter.isSkipSuppressed(track.name, track.artist, skippedKeys)
+        }
+    }
+
     suspend fun allowedCachedFeed(): List<GeneratedTrack> = mutex.withLock {
-        val allowed = generateRepository.filterRecommendationExclusions(_feed.value)
+        val allowed = filterDiscoverTracks(_feed.value)
         if (allowed.size != _feed.value.size) _feed.value = allowed
         allowed
     }
@@ -79,7 +90,7 @@ class DiscoverRepository @Inject constructor(
     fun observeRecommendationExclusions() = generateRepository.observeRecommendationExclusions()
 
     suspend fun filterRecommendationExclusions(tracks: List<GeneratedTrack>): List<GeneratedTrack> =
-        generateRepository.filterRecommendationExclusions(tracks)
+        filterDiscoverTracks(tracks)
 
     private suspend fun refillQueue() = coroutineScope {
         val profile = runCatching { tasteProfileProvider.get() }.getOrNull()
@@ -206,8 +217,14 @@ class DiscoverRepository @Inject constructor(
             fun record(artist: String, title: String) {
                 val a = artist.trim().lowercase()
                 val t = title.trim().lowercase()
+                val primaryArtist = RecommendationQualityFilter.primaryArtistKey(artist)
+                val canonical = RecommendationQualityFilter.canonicalTitle(title)
                 if (a.isNotBlank() && t.isNotBlank()) {
                     getOrPut(a) { mutableSetOf() }.add(t)
+                    if (canonical.isNotBlank()) getOrPut(a) { mutableSetOf() }.add(canonical)
+                }
+                if (primaryArtist.isNotBlank() && canonical.isNotBlank()) {
+                    getOrPut(primaryArtist) { mutableSetOf() }.add(canonical)
                 }
             }
             profile?.recentTracksRaw?.forEach { record(it.artist, it.name) }
@@ -217,22 +234,39 @@ class DiscoverRepository @Inject constructor(
             profile?.ytMusicFeedRaw?.forEach { record(it.artist, it.name) }
         }
 
+        val skippedKeys = generateRepository.skippedTrackKeys()
+        val localArtistAffinity = generateRepository.artistCompletionAffinity()
+
         fun isAlreadyListened(track: GeneratedTrack): Boolean {
             if (track.key in listenedKeys) return true
             val a = track.artist.trim().lowercase()
             val t = track.name.trim().lowercase()
-            return listenedTitlesByArtist[a]?.contains(t) == true
+            if (listenedTitlesByArtist[a]?.contains(t) == true) return true
+            val primaryArtist = RecommendationQualityFilter.primaryArtistKey(track.artist)
+            val canonical = RecommendationQualityFilter.canonicalTitle(track.name)
+            return canonical.isNotBlank() &&
+                (listenedTitlesByArtist[primaryArtist]?.contains(canonical) == true ||
+                    listenedTitlesByArtist[a]?.contains(canonical) == true)
         }
 
         val queuedKeys = queue.mapTo(mutableSetOf()) { it.key }
+        val queuedCanonical = queue.mapTo(mutableSetOf()) {
+            "${RecommendationQualityFilter.canonicalTitle(it.name)}|${RecommendationQualityFilter.primaryArtistKey(it.artist)}"
+        }
         val candidates = LinkedHashMap<String, RankedCandidate>()
         val sourceBatches = jobs.awaitAll().toMutableList()
         for (batch in sourceBatches) {
             for (track in batch.tracks) {
-                if (track.name.isBlank() || track.artist.isBlank() || track.key in queuedKeys || isAlreadyListened(track)) continue
-                val current = candidates[track.key]
+                if (track.name.isBlank() || track.artist.isBlank()) continue
+                if (RecommendationQualityFilter.isJunkSuggestionTitle(track.name)) continue
+                if (RecommendationQualityFilter.isSkipSuppressed(track.name, track.artist, skippedKeys)) continue
+                if (track.key in queuedKeys || isAlreadyListened(track)) continue
+                val canonicalKey = "${RecommendationQualityFilter.canonicalTitle(track.name)}|" +
+                    RecommendationQualityFilter.primaryArtistKey(track.artist)
+                if (canonicalKey in queuedCanonical) continue
+                val current = candidates[canonicalKey]
                 if (current == null) {
-                    candidates[track.key] = RankedCandidate(
+                    candidates[canonicalKey] = RankedCandidate(
                         track = track,
                         strongestWeight = batch.weight,
                         sources = mutableSetOf(batch.source),
@@ -257,12 +291,13 @@ class DiscoverRepository @Inject constructor(
             .filterNot { it.track.key in shownKeys || isAlreadyListened(it.track) }
             .map { candidate ->
                 val affinity = profile?.artistAffinity?.get(candidate.track.artist.trim().lowercase()) ?: 0.0
+                val localAffinity = localArtistAffinity[RecommendationQualityFilter.primaryArtistKey(candidate.track.artist)] ?: 0f
                 val consensus = minOf(24, (candidate.sources.size - 1).coerceAtLeast(0) * 8)
                 val similarity = (candidate.track.match ?: 0.0).coerceIn(0.0, 1.0) * 24.0
                 val savedPenalty = if (candidate.track.key in savedPlaylistKeys) SAVED_TRACK_SCORE_PENALTY else 0.0
                 val jitter = Random.nextDouble() * 3.0
                 val finalScore = candidate.strongestWeight + consensus + similarity +
-                    affinity * 26.0 - savedPenalty + jitter
+                    affinity * 26.0 + localAffinity * 14.0 - savedPenalty + jitter
                 ScoredCandidate(candidate, finalScore)
             }
             .sortedByDescending { it.score }
@@ -282,8 +317,8 @@ class DiscoverRepository @Inject constructor(
             }
         }
         val artistCounts = mutableMapOf<String, Int>()
-        val toAdd = balanced.filter { candidate ->
-            val artist = candidate.track.artist.trim().lowercase()
+        val capped = balanced.filter { candidate ->
+            val artist = RecommendationQualityFilter.primaryArtistKey(candidate.track.artist)
             val count = artistCounts[artist] ?: 0
             if (count >= DISCOVER_ARTIST_CAP) false
             else {
@@ -291,6 +326,11 @@ class DiscoverRepository @Inject constructor(
                 true
             }
         }.map(RankedCandidate::track)
+        val toAdd = RecommendationQualityFilter.interleaveByArtist(
+            items = capped,
+            artistOf = { it.artist },
+            maxConsecutive = 1,
+        )
 
         queue.addAll(toAdd)
         queue.take(24).forEach(explorationSeeds::addLast)
@@ -300,7 +340,7 @@ class DiscoverRepository @Inject constructor(
     /** Chunk-shuffled batch of [count] tracks for the feed — refills the
      *  underlying pool transparently when running low. */
     suspend fun nextBatch(count: Int = 8): List<GeneratedTrack> = mutex.withLock {
-        queue = generateRepository.filterRecommendationExclusions(queue).toMutableList()
+        queue = filterDiscoverTracks(queue).toMutableList()
         var attempts = 0
         while (queue.size < count && attempts < MAX_REFILL_ATTEMPTS) {
             refillQueue()
@@ -310,7 +350,7 @@ class DiscoverRepository @Inject constructor(
         if (queue.size < count) {
             try {
                 val queuedKeys = queue.mapTo(mutableSetOf(), GeneratedTrack::key)
-                val fallbackMix = generateRepository.fetchLocalFallbackMix(count * 2)
+                val fallbackMix = filterDiscoverTracks(generateRepository.fetchLocalFallbackMix(count * 2))
                     .filterNot { it.key in shownKeys || it.key in queuedKeys }
                 queue.addAll(fallbackMix)
             } catch (_: Exception) {}
@@ -341,7 +381,7 @@ class DiscoverRepository @Inject constructor(
     /** "Surprise Me" — one genuinely random track from a fresh pull,
      *  distinct from the passive infinite-scroll batches. */
     suspend fun surpriseMe(): GeneratedTrack? = mutex.withLock {
-        queue = generateRepository.filterRecommendationExclusions(queue).toMutableList()
+        queue = filterDiscoverTracks(queue).toMutableList()
         var attempts = 0
         while (queue.isEmpty() && attempts < MAX_REFILL_ATTEMPTS) {
             refillQueue()
@@ -349,9 +389,7 @@ class DiscoverRepository @Inject constructor(
         }
         if (queue.isEmpty()) {
             try {
-                val chartFallback = generateRepository.filterRecommendationExclusions(
-                    generateRepository.fetchChartTracks(10),
-                )
+                val chartFallback = filterDiscoverTracks(generateRepository.fetchChartTracks(10))
                 queue.addAll(chartFallback)
             } catch (_: Exception) {}
         }

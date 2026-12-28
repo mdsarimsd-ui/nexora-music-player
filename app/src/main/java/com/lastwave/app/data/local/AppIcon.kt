@@ -18,37 +18,59 @@ enum class AppIcon(
         titleRes = R.string.app_icon_default,
         subtitleRes = R.string.app_icon_default_sub,
         componentName = "com.lastwave.app.MainActivity",
-        logoRes = R.drawable.ic_launcher_logo,
+        logoRes = R.drawable.nexora_foreground,
         backgroundRes = R.color.ic_launcher_background,
     ),
-    DESKTOP(
-        id = "desktop",
-        titleRes = R.string.app_icon_desktop,
-        subtitleRes = R.string.app_icon_desktop_sub,
-        componentName = "com.lastwave.app.MainActivityDesktop",
-        logoRes = R.drawable.ic_launcher_logo_desktop,
-        backgroundRes = R.color.ic_launcher_background_desktop,
+    ACID_MINT(
+        id = "acid_mint",
+        titleRes = R.string.app_icon_acid_mint,
+        subtitleRes = R.string.app_icon_acid_mint_sub,
+        componentName = "com.lastwave.app.MainActivityAcid",
+        logoRes = R.drawable.nexora_foreground_acid,
+        backgroundRes = R.color.ic_launcher_background_acid,
     ),
-    WHITE(
-        id = "white",
-        titleRes = R.string.app_icon_white,
-        subtitleRes = R.string.app_icon_white_sub,
-        componentName = "com.lastwave.app.MainActivityWhite",
-        logoRes = R.drawable.ic_launcher_logo_white,
-        backgroundRes = R.color.ic_launcher_background_white,
+    AURORA(
+        id = "aurora",
+        titleRes = R.string.app_icon_aurora,
+        subtitleRes = R.string.app_icon_aurora_sub,
+        componentName = "com.lastwave.app.MainActivityAurora",
+        logoRes = R.drawable.nexora_foreground_aurora,
+        backgroundRes = R.color.ic_launcher_background_aurora,
     ),
-    BLACK(
-        id = "black",
-        titleRes = R.string.app_icon_black,
-        subtitleRes = R.string.app_icon_black_sub,
-        componentName = "com.lastwave.app.MainActivityBlack",
-        logoRes = R.drawable.ic_launcher_logo_black,
-        backgroundRes = R.color.ic_launcher_background_black,
+    CHROME(
+        id = "chrome",
+        titleRes = R.string.app_icon_chrome,
+        subtitleRes = R.string.app_icon_chrome_sub,
+        componentName = "com.lastwave.app.MainActivityChrome",
+        logoRes = R.drawable.nexora_foreground_chrome,
+        backgroundRes = R.color.ic_launcher_background_chrome,
+    ),
+    OBSIDIAN(
+        id = "obsidian",
+        titleRes = R.string.app_icon_obsidian,
+        subtitleRes = R.string.app_icon_obsidian_sub,
+        componentName = "com.lastwave.app.MainActivityObsidian",
+        logoRes = R.drawable.nexora_foreground_obsidian,
+        backgroundRes = R.color.ic_launcher_background_obsidian,
+    ),
+    PRISM(
+        id = "prism",
+        titleRes = R.string.app_icon_prism,
+        subtitleRes = R.string.app_icon_prism_sub,
+        componentName = "com.lastwave.app.MainActivityPrism",
+        logoRes = R.drawable.nexora_foreground_prism,
+        backgroundRes = R.color.ic_launcher_background_prism,
     );
 
     companion object {
         fun fromId(id: String?): AppIcon =
-            entries.firstOrNull { it.id == id } ?: DEFAULT
+            entries.firstOrNull { it.id == id }
+                ?: when (id) {
+                    "desktop" -> AURORA
+                    "white" -> PRISM
+                    "black" -> OBSIDIAN
+                    else -> DEFAULT
+                }
     }
 }
 

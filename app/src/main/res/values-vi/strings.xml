@@ -108,14 +108,6 @@
     <string name="theme_mode_dark">Tối</string>
     <string name="settings_section_app_icon">Biểu tượng ứng dụng</string>
     <string name="settings_app_icon_sub">Chọn logo trên màn hình chính &amp; trong ứng dụng</string>
-    <string name="app_icon_default">Mặc định</string>
-    <string name="app_icon_default_sub">Electric Lime &amp; Obsidian Teal nguyên bản</string>
-    <string name="app_icon_desktop">Desktop</string>
-    <string name="app_icon_desktop_sub">Phiên bản Nexora Desktop Player</string>
-    <string name="app_icon_white">Trắng tinh</string>
-    <string name="app_icon_white_sub">Logo trắng với các vạch đen</string>
-    <string name="app_icon_black">Đen Obsidian</string>
-    <string name="app_icon_black_sub">Logo đen với các vạch trắng</string>
     <string name="settings_nexora_theme">Chủ đề đặc trưng Nexora</string>
     <string name="settings_nexora_theme_sub">Bảng màu logo riêng • Electric Lime &amp; Obsidian Teal</string>
     <string name="settings_amoled">Chế độ AMOLED</string>

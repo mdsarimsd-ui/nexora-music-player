@@ -211,6 +211,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -344,51 +345,61 @@ internal fun AppIconSelectorCard(
                 enter = androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn(),
                 exit = androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut(),
             ) {
-                Column {
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceAround,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AppIcon.entries.forEach { icon ->
-                            val isSelected = (icon == currentIcon)
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onSelectAppIcon(icon) }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                            ) {
-                                Box(
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Spacer(Modifier.height(2.dp))
+                    AppIcon.entries.chunked(3).forEach { rowIcons ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowIcons.forEach { icon ->
+                                val isSelected = (icon == currentIcon)
+                                val tileShape = RoundedCornerShape(16.dp)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(CircleShape)
-                                        .background(colorResource(icon.backgroundRes))
-                                        .then(
-                                            if (isSelected) {
-                                                Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
-                                            } else {
-                                                Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), CircleShape)
-                                            }
-                                        ),
-                                    contentAlignment = Alignment.Center,
+                                        .weight(1f)
+                                        .clip(tileShape)
+                                        .clickable { onSelectAppIcon(icon) }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
                                 ) {
-                                    Icon(
-                                        painter = painterResource(icon.logoRes),
-                                        contentDescription = stringResource(icon.titleRes),
-                                        tint = Color.Unspecified,
-                                        modifier = Modifier.size(52.dp),
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(tileShape)
+                                            .background(colorResource(icon.backgroundRes))
+                                            .then(
+                                                if (isSelected) {
+                                                    Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, tileShape)
+                                                } else {
+                                                    Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), tileShape)
+                                                }
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            painter = painterResource(icon.logoRes),
+                                            contentDescription = stringResource(icon.titleRes),
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    scaleX = 1.44f
+                                                    scaleY = 1.44f
+                                                },
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = stringResource(icon.titleRes),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = stringResource(icon.titleRes),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    textAlign = TextAlign.Center,
-                                )
                             }
                         }
                     }
@@ -485,24 +496,23 @@ internal fun AboutCard(
             Box(
                 Modifier
                     .size(72.dp)
-                    .clip(CircleShape)
-                    // The launcher icon is an <adaptive-icon> XML on API 26+
-                    // (mipmap-anydpi-v26/ic_launcher_round.xml) — Compose's
-                    // painterResource() can only parse plain bitmap/vector
-                    // drawables, not that root element, and throws the
-                    // instant this composable enters composition. Rebuilding
-                    // the same mark from its two real layers (the lime
-                    // background color + the bars vector, both plain
-                    // resources) reproduces it exactly without touching the
-                    // adaptive icon resource at all.
+                    .clip(RoundedCornerShape(20.dp))
+                    // Compose painterResource() cannot inflate <adaptive-icon> XMLs;
+                    // render its real edge-extended foreground artwork cropped to the
+                    // launcher's 72/108 frame over the matching background color.
                     .background(colorResource(appIcon.backgroundRes)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                Image(
                     painter = painterResource(appIcon.logoRes),
                     contentDescription = "Nexora",
-                    tint = Color.Unspecified,
-                    modifier = Modifier.size(72.dp),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.44f
+                            scaleY = 1.44f
+                        },
                 )
             }
             Spacer(Modifier.height(14.dp))

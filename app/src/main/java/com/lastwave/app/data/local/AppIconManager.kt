@@ -20,8 +20,13 @@ object AppIconManager {
     private const val TAG = "AppIconManager"
     private val lock = Any()
 
-    /** Legacy default alias from older builds; kept in the manifest, always disabled. */
-    private const val LEGACY_DEFAULT_ALIAS = "com.lastwave.app.MainActivityDefault"
+    /** Legacy aliases from older builds; kept disabled in manifest so pre-update shortcuts reconcile cleanly. */
+    private val LEGACY_ALIASES = listOf(
+        "com.lastwave.app.MainActivityDefault",
+        "com.lastwave.app.MainActivityDesktop",
+        "com.lastwave.app.MainActivityWhite",
+        "com.lastwave.app.MainActivityBlack",
+    )
     /** The only alias the manifest enables by default (android:enabled="true"). */
     private const val MANIFEST_ENABLED_ALIAS = "com.lastwave.app.MainActivity"
 
@@ -31,8 +36,8 @@ object AppIconManager {
         return ComponentName(pkg, cls)
     }
 
-    private fun allLauncherAliases(): List<String> =
-        (AppIcon.entries.map { it.componentName } + LEGACY_DEFAULT_ALIAS).distinct()
+    internal fun allLauncherAliases(): List<String> =
+        (AppIcon.entries.map { it.componentName } + LEGACY_ALIASES).distinct()
 
     /** Whether the alias currently shows in the launcher (explicit state, else manifest default). */
     private fun isEffectivelyEnabled(pm: PackageManager, comp: ComponentName, name: String): Boolean =

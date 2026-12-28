@@ -1136,14 +1136,6 @@
     <string name="cookie_login_connecting">正在连接…</string>
     <string name="settings_section_app_icon">应用图标</string>
     <string name="settings_app_icon_sub">选择主屏幕与应用内图标</string>
-    <string name="app_icon_default">默认</string>
-    <string name="app_icon_default_sub">原版电光绿与曜石青</string>
-    <string name="app_icon_desktop">桌面版</string>
-    <string name="app_icon_desktop_sub">Nexora 桌面播放器特别版</string>
-    <string name="app_icon_white">纯白</string>
-    <string name="app_icon_white_sub">白色图标搭配黑条纹</string>
-    <string name="app_icon_black">曜石黑</string>
-    <string name="app_icon_black_sub">黑色图标搭配白条纹</string>
     <string name="settings_nexora_theme">Nexora 标志性主题</string>
     <string name="settings_nexora_theme_sub">专属图标配色方案 • 电光绿与曜石青</string>
     <string name="settings_bold_font">粗体文本</string>

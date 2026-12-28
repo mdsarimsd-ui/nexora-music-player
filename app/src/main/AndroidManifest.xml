@@ -218,6 +218,77 @@
         </activity-alias>
 
         <activity-alias
+            android:name=".MainActivityAcid"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_acid"
+            android:roundIcon="@mipmap/ic_launcher_round_acid"
+            android:label="@string/app_name"
+            android:targetActivity=".MainShellActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAurora"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_aurora"
+            android:roundIcon="@mipmap/ic_launcher_round_aurora"
+            android:label="@string/app_name"
+            android:targetActivity=".MainShellActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityChrome"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_chrome"
+            android:roundIcon="@mipmap/ic_launcher_round_chrome"
+            android:label="@string/app_name"
+            android:targetActivity=".MainShellActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityObsidian"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_obsidian"
+            android:roundIcon="@mipmap/ic_launcher_round_obsidian"
+            android:label="@string/app_name"
+            android:targetActivity=".MainShellActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityPrism"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_prism"
+            android:roundIcon="@mipmap/ic_launcher_round_prism"
+            android:label="@string/app_name"
+            android:targetActivity=".MainShellActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Disabled legacy launcher shims so upgrades from older builds migrate cleanly -->
+        <activity-alias
             android:name=".MainActivityDefault"
             android:enabled="false"
             android:exported="true"
@@ -235,8 +306,8 @@
             android:name=".MainActivityDesktop"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_desktop"
-            android:roundIcon="@mipmap/ic_launcher_round_desktop"
+            android:icon="@mipmap/ic_launcher_aurora"
+            android:roundIcon="@mipmap/ic_launcher_round_aurora"
             android:label="@string/app_name"
             android:targetActivity=".MainShellActivity">
             <intent-filter>
@@ -249,8 +320,8 @@
             android:name=".MainActivityWhite"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_white"
-            android:roundIcon="@mipmap/ic_launcher_round_white"
+            android:icon="@mipmap/ic_launcher_prism"
+            android:roundIcon="@mipmap/ic_launcher_round_prism"
             android:label="@string/app_name"
             android:targetActivity=".MainShellActivity">
             <intent-filter>
@@ -263,8 +334,8 @@
             android:name=".MainActivityBlack"
             android:enabled="false"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher_black"
-            android:roundIcon="@mipmap/ic_launcher_round_black"
+            android:icon="@mipmap/ic_launcher_obsidian"
+            android:roundIcon="@mipmap/ic_launcher_round_obsidian"
             android:label="@string/app_name"
             android:targetActivity=".MainShellActivity">
             <intent-filter>

@@ -8,7 +8,7 @@
  *   - Secret encrypted at build time using a keystream derived from the
  *     signing certificate's SHA-256 fingerprint + salt, split into XOR fragments.
  *   - Raw secret never enters Java bytecode / DEX; signing runs in native C++.
- *   - Package allowlist (`com.lastwave.app` and `com.tencent.qqmusic` for vivo)
+ *   - Package allowlist (`com.nexora.app`, `com.lastwave.app`, and `com.tencent.qqmusic` for vivo)
  *     and signing certificate SHA-256 verification.
  *   - TracerPid anti-debugging enforced on non-debuggable builds.
  *   - Volatile stack scrubbing of secret buffers immediately after HMAC.
@@ -219,9 +219,10 @@ static bool verifyCallerSignature(JNIEnv* env, jobject context, uint8_t outCertS
     if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
     if (!packageName) return false;
 
-    // Package allowlist: standard client + vivo Origin Island build.
+    // Package allowlist: standard Nexora client, legacy dev namespace, and vivo Origin Island build.
     const char* pkgChars = env->GetStringUTFChars(packageName, nullptr);
     bool pkgOk = pkgChars && (
+        strcmp(pkgChars, "com.nexora.app") == 0 ||
         strcmp(pkgChars, "com.lastwave.app") == 0 ||
         strcmp(pkgChars, "com.tencent.qqmusic") == 0
     );

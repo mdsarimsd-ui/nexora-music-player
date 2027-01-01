@@ -99,12 +99,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.SignalCellularAlt
@@ -116,8 +116,10 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.FilterTiltShift
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Key
@@ -365,7 +367,7 @@ enum class SettingsTab(
         titleRes = R.string.set_cat_about,
         subtitleRes = R.string.set_cat_about_sub,
         title = "About",
-        subtitle = "Version info, Telegram community, GitHub repository",
+        subtitle = "Version info, Open-Source License, GitHub repository",
         icon = Icons.Filled.Info,
     ),
 }
@@ -1281,7 +1283,7 @@ fun SettingsScreen(
                                 checked = theme?.isNexoraTheme ?: false,
                                 onCheckedChange = viewModel::setNexoraTheme,
                                 position = position,
-                                isHighlighted = (highlightedSettingId == "appearance.lastwave_theme"),
+                                isHighlighted = (highlightedSettingId == "appearance.nexora_theme"),
                             )
                             3 -> SettingsToggleCard(
                                 icon = Icons.Filled.Contrast,
@@ -2472,8 +2474,61 @@ fun SettingsScreen(
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    SectionLabel("More from us")
+                    SectionLabel("Community & Open Source")
                     Spacer(Modifier.height(8.dp))
+
+                    var showLicenseDialog by remember { mutableStateOf(false) }
+                    SettingsGroup(rowCount = 3) { index, position ->
+                        when (index) {
+                            0 -> SettingsActionCard(
+                                icon = Icons.Filled.Description,
+                                iconContainer = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = "Open-Source License (GPL-3.0)",
+                                subtitle = "Nexora ownership, contributors & GNU GPL v3.0 terms",
+                                onClick = { showLicenseDialog = true },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "about.license"),
+                            )
+                            1 -> SettingsActionCard(
+                                icon = Icons.Filled.Forum,
+                                iconContainer = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = "Discussions & Ideas",
+                                subtitle = "Share feedback and feature requests on GitHub",
+                                onClick = {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/mdsarimsd-ui/nexora-music-player/discussions"))
+                                    if (!startActivitySafely(context, intent)) {
+                                        viewModel.showToast(context.getString(R.string.toast_no_browser_plain))
+                                    }
+                                },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "about.discussions"),
+                            )
+                            else -> SettingsActionCard(
+                                icon = Icons.Filled.BugReport,
+                                iconContainer = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = "Report an Issue",
+                                subtitle = "Open a bug report on Nexora GitHub Issues",
+                                onClick = {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/mdsarimsd-ui/nexora-music-player/issues"))
+                                    if (!startActivitySafely(context, intent)) {
+                                        viewModel.showToast(context.getString(R.string.toast_no_browser_plain))
+                                    }
+                                },
+                                position = position,
+                                isHighlighted = (highlightedSettingId == "about.report_issue"),
+                            )
+                        }
+                    }
+
+                    if (showLicenseDialog) {
+                        OpenSourceLicenseDialog(
+                            versionName = appVersionName(context),
+                            onDismiss = { showLicenseDialog = false },
+                        )
+                    }
                 }
             }
                     }

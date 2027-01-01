@@ -59,7 +59,7 @@ internal fun normalizeServer(raw: String, fallback: String): String {
 }
 
 private val json = Json { ignoreUnknownKeys = true }
-private val USER_AGENT = "Nexora/${BuildConfig.VERSION_NAME} (https://github.com/Clash-Projects/Nexora-Native)"
+private val USER_AGENT = "Nexora/${BuildConfig.VERSION_NAME} (https://github.com/mdsarimsd-ui/nexora-music-player)"
 private const val TAG = "ExtraScrobblers"
 
 private data class ApiResponse(val code: Int, val body: JsonObject?, val retryAfterMs: Long = 0L) {

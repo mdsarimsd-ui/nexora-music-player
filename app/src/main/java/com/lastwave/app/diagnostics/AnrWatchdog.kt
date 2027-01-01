@@ -47,7 +47,7 @@ class AnrWatchdog(
     fun start() {
         if (running) return
         running = true
-        worker = Thread({ watch() }, "lastwave-anr-watchdog").apply {
+        worker = Thread({ watch() }, "nexora-anr-watchdog").apply {
             isDaemon = true
             start()
         }

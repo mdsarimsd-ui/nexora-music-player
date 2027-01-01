@@ -1,7 +1,6 @@
 package com.lastwave.app.ui.settings
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Apps
@@ -10,21 +9,23 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BubbleChart
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Language
@@ -499,7 +500,7 @@ object SettingsSearchIndex {
             )
             add(
                 SettingsEntry(
-                    id = "appearance.lastwave_theme",
+                    id = "appearance.nexora_theme",
                     title = "Nexora Signature Theme",
                     subtitle = "Bespoke logo palette with Electric Lime and Obsidian Teal",
                     keywords = listOf(
@@ -1458,50 +1459,49 @@ object SettingsSearchIndex {
             )
             add(
                 SettingsEntry(
-                    id = "about.telegram_support",
-                    title = "Telegram Updates & Support",
-                    subtitle = "Join @clashprojects on Telegram for app news, beta builds, and support",
+                    id = "about.license",
+                    title = "Open-Source License (GPL-3.0)",
+                    subtitle = "View Nexora authorship, GNU GPL v3.0 license, and open-source notices",
                     keywords = listOf(
-                        "telegram", "support", "community", "chat", "clashprojects", "help",
-                        "updates channel", "news"
+                        "license", "gpl", "gplv3", "copyright", "legal", "notices", "credits", "author"
                     ),
-                    icon = Icons.AutoMirrored.Filled.Send,
+                    icon = Icons.Filled.Description,
                     iconContainer = { MaterialTheme.colorScheme.primaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
                     parentTab = SettingsTab.ABOUT,
-                    section = "About & Community",
+                    section = "Community & Open Source",
                     type = EntryType.ACTION,
                 )
             )
             add(
                 SettingsEntry(
-                    id = "about.discord_support",
-                    title = "Discord Support",
-                    subtitle = "Join our Discord community server for support and feedback",
+                    id = "about.discussions",
+                    title = "Discussions & Ideas",
+                    subtitle = "Share feedback and discuss Nexora features on GitHub Discussions",
                     keywords = listOf(
-                        "discord", "community", "chat", "support", "feedback", "server", "discussion"
+                        "discussions", "community", "feedback", "ideas", "chat", "github", "support"
                     ),
-                    icon = Icons.Filled.Group,
+                    icon = Icons.Filled.Forum,
                     iconContainer = { MaterialTheme.colorScheme.tertiaryContainer },
                     iconTint = { MaterialTheme.colorScheme.onTertiaryContainer },
                     parentTab = SettingsTab.ABOUT,
-                    section = "About & Community",
+                    section = "Community & Open Source",
                     type = EntryType.ACTION,
                 )
             )
             add(
                 SettingsEntry(
-                    id = "about.more_apps",
-                    title = "More Apps from Clash Projects",
-                    subtitle = "Join @MaterialYouApp on Telegram to discover other applications",
+                    id = "about.report_issue",
+                    title = "Report an Issue",
+                    subtitle = "Submit bug reports and crash diagnostics on GitHub Issues",
                     keywords = listOf(
-                        "more apps", "material you app", "other apps", "clash projects", "developer"
+                        "bug", "report", "issue", "crash", "feedback", "github", "support", "help"
                     ),
-                    icon = Icons.Filled.AutoAwesome,
-                    iconContainer = { MaterialTheme.colorScheme.primaryContainer },
-                    iconTint = { MaterialTheme.colorScheme.onPrimaryContainer },
+                    icon = Icons.Filled.BugReport,
+                    iconContainer = { MaterialTheme.colorScheme.secondaryContainer },
+                    iconTint = { MaterialTheme.colorScheme.onSecondaryContainer },
                     parentTab = SettingsTab.ABOUT,
-                    section = "About & Community",
+                    section = "Community & Open Source",
                     type = EntryType.ACTION,
                 )
             )

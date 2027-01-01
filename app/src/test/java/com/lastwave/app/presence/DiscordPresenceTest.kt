@@ -183,7 +183,7 @@ class DiscordPresenceTest {
         assertEquals("Get Nexora", buttons[1].jsonObject["label"]?.jsonPrimitive?.content)
         // Native build, not the desktop one.
         assertEquals(
-            "https://github.com/Clash-Projects/Nexora-Native",
+            "https://github.com/mdsarimsd-ui/nexora-music-player",
             buttons[1].jsonObject["url"]?.jsonPrimitive?.content,
         )
 
@@ -191,7 +191,7 @@ class DiscordPresenceTest {
         // to deep-link, so it falls back to the releases page.
         val local = DiscordPresence.buildActivity(state(track = track(videoId = null)), NOW_MS)["buttons"]!!.jsonArray
         assertEquals(
-            "https://github.com/Clash-Projects/Nexora-Native/releases",
+            "https://github.com/mdsarimsd-ui/nexora-music-player/releases",
             local[0].jsonObject["url"]?.jsonPrimitive?.content,
         )
     }

@@ -815,11 +815,6 @@
     <string name="set_discord_title">Kehadiran Kaya Perselisihan</string>
     <string name="set_discord_on">Di • trek, kualitas, dan sampul Anda ditampilkan di profil Discord Anda</string>
     <string name="set_discord_off">Nonaktif • Nexora tetap berada di luar profil Discord Anda</string>
-    <string name="set_tg_sub">Bergabunglah dengan @clashprojects di Telegram</string>
-    <string name="set_discord_support">Dukungan Perselisihan</string>
-    <string name="set_discord_support_sub">Bergabunglah dengan komunitas Perselisihan kami</string>
-    <string name="set_more_apps_sub">Bergabunglah dengan @MaterialYouApp di Telegram</string>
-    <string name="toast_no_browser_tg">Tidak ada browser atau aplikasi Telegram yang kompatibel yang tersedia</string>
     <string name="toast_no_browser">Tidak ada browser yang kompatibel tersedia</string>
     <string name="toast_no_browser_plain">Tidak ada peramban yang tersedia</string>
     <string name="toast_no_browser_lfm">Tidak ada browser yang tersedia untuk menghubungkan Last.fm</string>

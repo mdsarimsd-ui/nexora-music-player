@@ -247,8 +247,8 @@ android {
         buildConfigField("boolean", "VIVO_ORIGIN", vivoOrigin.toString())
         minSdk = (project.findProperty("minSdk") as? String)?.toIntOrNull() ?: 29
         targetSdk = 35
-        versionCode = 91
-        versionName = "5.7.44"
+        versionCode = 100
+        versionName = "6.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         (project.findProperty("targetAbis") as? String)?.let { prop ->
@@ -257,10 +257,10 @@ android {
             }
         }
 
-        val lastWaveLyricsToken = resolveSecret("LASTWAVE_LYRICS_TOKEN")
-        val lastWaveLyricsUrl = resolveSecret("LASTWAVE_LYRICS_URL")
-        buildConfigField("String", "LASTWAVE_LYRICS_TOKEN", "\"$lastWaveLyricsToken\"")
-        buildConfigField("String", "LASTWAVE_LYRICS_URL", "\"$lastWaveLyricsUrl\"")
+        val lyricsToken = resolveSecret("NEXORA_LYRICS_TOKEN", "LASTWAVE_LYRICS_TOKEN")
+        val lyricsUrl = resolveSecret("NEXORA_LYRICS_URL", "LASTWAVE_LYRICS_URL")
+        buildConfigField("String", "LASTWAVE_LYRICS_TOKEN", "\"$lyricsToken\"")
+        buildConfigField("String", "LASTWAVE_LYRICS_URL", "\"$lyricsUrl\"")
 
         externalNativeBuild {
             cmake {

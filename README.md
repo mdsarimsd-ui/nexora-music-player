@@ -281,8 +281,10 @@ This project is not affiliated with YouTube, Google, Spotify, or Musicolet. Stre
 
 Nexora is licensed under the [GNU General Public License v3.0](LICENSE).
 
+**Copyright © 2026–2027 Sarim Siddiqui (`mdsarimsd-ui`)** — all Nexora features, UI, DSP/spatial pipeline upgrades, recommendation engine enhancements, and original modules are published under GPL-3.0.
+
 ### Attribution and upstream
 
-Nexora is a fork of [LastWave](https://github.com/clash-projects/lastwave) by ajisth69, originally licensed under GPL-3.0. Under GPL-3.0 the original copyright and license notices are preserved: this repository keeps the upstream copyright headers in source files, and all modifications and rebranding are likewise released under GPL-3.0.
+Nexora originally began as a fork of [LastWave](https://github.com/clash-projects/lastwave) by ajisth69 (GPL-3.0). Under GPL-3.0, upstream copyright and license notices remain preserved in derived source files and [`LICENSE`](LICENSE).
 
-A note on names in the source tree: the historical `com.lastwave.app` package namespace, the `lastwave_audio` native module, the `lastwave://` deep-link scheme and the old preference/database file names are intentionally kept. Renaming them would break the Java/JNI symbol contract and deep links that existing installs and shared Jam invite links depend on, for no user-visible benefit: the installed package is `com.nexora.app`, the app name and every user-facing string say Nexora, and the update channel and lyrics User-Agent point to this repository. These names are internal identifiers, nothing more.
+All user-facing UI, GitHub links, Discord Rich Presence assets, primary `nexora://` deep links, exported `nexora-diagnostics-*.txt` reports, and native `com.nexora.app` signing verification belong directly to `mdsarimsd-ui/nexora-music-player`. Legacy `lastwave://` deep-link aliases, `com.lastwave.app` Kotlin/JNI symbol contracts, `lastwave_audio`, and database/preference storage names are intentionally preserved so existing user data and home-screen shortcuts upgrade seamlessly without resetting playlists or settings.

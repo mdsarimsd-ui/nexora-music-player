@@ -45,7 +45,7 @@ class AndroidAutoMediaLibrary @Inject constructor(
 
     suspend fun loadChildren(parentId: String, state: MusicPlayerState): List<MediaBrowserCompat.MediaItem> =
         when {
-            parentId == ROOT_ID -> rootItems(state)
+            parentId == ROOT_ID || parentId == LEGACY_ROOT_ID -> rootItems(state)
             parentId == QUEUE_ID -> state.queue.mapIndexed(::queueTrackItem)
             parentId == PLAYLISTS_ID -> getMergedPlaylists().map { playlist ->
                 val trackCount = playlist.remoteTrackCount ?: playlist.tracks.size
@@ -341,7 +341,8 @@ class AndroidAutoMediaLibrary @Inject constructor(
         runCatching { Uri.parse(this) }.getOrNull()?.takeIf { it.toString().isNotBlank() }
 
     companion object {
-        const val ROOT_ID = "lastwave_root"
+        const val ROOT_ID = "nexora_root"
+        private const val LEGACY_ROOT_ID = "lastwave_root"
         const val QUEUE_ID = "category:queue"
         const val PLAYLISTS_ID = "category:playlists"
         const val DOWNLOADS_ID = "category:downloads"

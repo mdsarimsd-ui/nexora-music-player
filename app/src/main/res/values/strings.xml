@@ -1093,11 +1093,6 @@
     <string name="set_discord_title">Discord Rich Presence</string>
     <string name="set_discord_on">On • your track, quality and cover show on your Discord profile</string>
     <string name="set_discord_off">Off • Nexora stays off your Discord profile</string>
-    <string name="set_tg_sub">Join @clashprojects on Telegram</string>
-    <string name="set_discord_support">Discord Support</string>
-    <string name="set_discord_support_sub">Join our Discord community</string>
-    <string name="set_more_apps_sub">Join @MaterialYouApp on Telegram</string>
-    <string name="toast_no_browser_tg">No compatible browser or Telegram app is available</string>
     <string name="toast_no_browser">No compatible browser is available</string>
     <string name="toast_no_browser_plain">No browser is available</string>
     <string name="toast_no_browser_lfm">No browser available to connect Last.fm</string>
@@ -1169,7 +1164,7 @@
     <string name="set_cat_data">Data &amp; Storage</string>
     <string name="set_cat_data_sub">Backup &amp; Restore, Cache clearing, CSV history, Reset data</string>
     <string name="set_cat_about">About &amp; System</string>
-    <string name="set_cat_about_sub">App language, Updates, Community, Diagnostics, Source code</string>
+    <string name="set_cat_about_sub">App language, Updates, License, Diagnostics, Source code</string>
     <string name="set_dlq_suffix">Lossless &amp; YouTube</string>
     <string name="set_battery_restricted">Restricted • Tap to exempt from Samsung Device Care / sleeping apps</string>
     <string name="set_clarity_bypass">Clarity Spatial Bypass</string>

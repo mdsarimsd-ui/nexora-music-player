@@ -124,19 +124,22 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
-            <!-- Last.fm auth callback redirect -->
+            <!-- Last.fm auth callback redirect (nexora:// primary + legacy lastwave://) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nexora" android:host="auth-callback" />
                 <data android:scheme="lastwave" android:host="auth-callback" />
             </intent-filter>
 
-            <!-- Nexora Jam deep links (lastwave://jam?code=... and lastwave://sync?code=...) -->
+            <!-- Nexora Jam deep links (nexora://jam?code=..., legacy lastwave://) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nexora" android:host="jam" />
+                <data android:scheme="nexora" android:host="sync" />
                 <data android:scheme="lastwave" android:host="jam" />
                 <data android:scheme="lastwave" android:host="sync" />
             </intent-filter>

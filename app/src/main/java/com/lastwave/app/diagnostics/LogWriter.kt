@@ -40,7 +40,7 @@ class LogWriter(
     fun start() {
         if (running) return
         running = true
-        worker = Thread({ loop() }, "lastwave-log-writer").apply {
+        worker = Thread({ loop() }, "nexora-log-writer").apply {
             isDaemon = true
             start()
         }

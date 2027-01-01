@@ -1,11 +1,8 @@
-blank_issues_enabled: false
+blank_issues_enabled: true
 contact_links:
-  - name: Telegram Community & Discussion
-    url: https://t.me/clashdiscussion
-    about: Ask questions, share feedback, or discuss features with the community.
-  - name: Telegram Channel
-    url: https://t.me/clashprojects
-    about: Official announcements and updates for Clash Projects.
   - name: GitHub Discussions
-    url: https://github.com/Clash-Projects/Nexora-native/discussions
-    about: Discuss development and project roadmap.
+    url: https://github.com/mdsarimsd-ui/nexora-music-player/discussions
+    about: Ask questions, share feedback, and discuss features for Nexora.
+  - name: Releases & APK Downloads
+    url: https://github.com/mdsarimsd-ui/nexora-music-player/releases
+    about: Download the latest signed Nexora APK releases and changelogs.

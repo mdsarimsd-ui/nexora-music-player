@@ -6,7 +6,8 @@ For any UI or visual work, also read [DESIGN.md](DESIGN.md).
 ## 0. App overview
 
 Nexora is a native Android YouTube Music client written in Kotlin and Jetpack
-Compose (`com.lastwave.app`, version `5.2.1` / code `33`). Alongside YouTube
+Compose (namespace `com.lastwave.app`, `applicationId` `com.nexora.app`, version
+`6.0.0` / code `100`). Alongside YouTube
 Music browsing and streaming, it includes offline downloads, local device audio,
 Spotify imports/Canvas, Last.fm scrobbling and stats, podcasts, Listen Together
 (`jam`), Discord Rich Presence, Google Cast, Android Auto, Glance home-screen
@@ -162,7 +163,7 @@ If the user says "don't build", do not run Gradle. Verify by reading the code.
 
 ## 5. Diagnostics
 
-User reports come as `lastwave-diagnostics-*.txt`. Extract with `strings`.
+User reports come as `nexora-diagnostics-*.txt` (or legacy `lastwave-diagnostics-*.txt`). Extract with `strings`.
 Native-crash tombstones are decoded by `diagnostics/TombstoneSummary.kt`;
 `NexoraTraffic`/`NexoraStream` lines show every network call and its status.
 Find the evidence in the log before writing a fix, and quote it in the summary.

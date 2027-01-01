@@ -87,7 +87,7 @@ object DiscordPresence {
      * Repo the card's buttons open — this Android project, so "Get Nexora"
      * lands on the native build.
      */
-    const val PROJECT_URL = "https://github.com/Clash-Projects/Nexora-Native"
+    const val PROJECT_URL = "https://github.com/mdsarimsd-ui/nexora-music-player"
     const val RELEASES_URL = "$PROJECT_URL/releases"
     const val DEFAULT_BUTTON_1 = "Listen On Nexora"
     const val DEFAULT_BUTTON_2 = "Get Nexora"
@@ -120,7 +120,7 @@ object DiscordPresence {
      * upload is required.
      */
     const val DISCORD_LOGO_URL =
-        "https://raw.githubusercontent.com/Clash-Projects/Nexora-Native/main/assets/lastwave_logo.png"
+        "https://raw.githubusercontent.com/mdsarimsd-ui/nexora-music-player/main/app/src/main/res/drawable-nodpi/nexora_foreground.png"
 
     /** 2 = "Listening to". */
     const val TYPE_LISTENING = 2

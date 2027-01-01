@@ -38,7 +38,7 @@ object Diagnostics {
 
             // Off the startup path: the exit-history binder query, and after a crash
             // decoding its tombstone or ANR trace, ran here before the first frame.
-            Thread({ recordPreviousSessionEnd(context, uncleanSession) }, "lastwave-exit-reasons").apply {
+            Thread({ recordPreviousSessionEnd(context, uncleanSession) }, "nexora-exit-reasons").apply {
                 isDaemon = true
                 start()
             }

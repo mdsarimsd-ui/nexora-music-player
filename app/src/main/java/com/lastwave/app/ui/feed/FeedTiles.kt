@@ -731,6 +731,7 @@ internal fun QuickTileCard(
                         artist = tile.subtitle ?: "",
                         embeddedUrl = tile.artworkUrl,
                         fallbackIcon = Icons.Filled.Album,
+                        decodeSizePx = 400,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -794,7 +795,11 @@ internal fun QuickPicksRows(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.padding(top = 8.dp),
     ) {
-        itemsIndexed(columns) { columnIndex, column ->
+        itemsIndexed(
+            columns,
+            key = { columnIndex, column -> "qp_col_${columnIndex}_${column.firstOrNull()?.videoId.orEmpty()}" },
+            contentType = { _, _ -> "quick_picks_column" },
+        ) { columnIndex, column ->
             Column(
                 modifier = Modifier.fillParentMaxWidth(widthFraction),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -830,6 +835,7 @@ internal fun QuickPicksRows(
                                     artist = ArtistHelper.primaryArtist(track.artist),
                                     embeddedUrl = track.artworkUrl,
                                     fallbackIcon = Icons.Filled.MusicNote,
+                                    decodeSizePx = 192,
                                     modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(4.dp)),
                                 )
                                 if (isCurrent && isPlaying) {

@@ -448,6 +448,7 @@ internal fun FeedMediaCard(
                         artist = subtitle,
                         embeddedUrl = artworkUrl,
                         fallbackIcon = fallbackIcon,
+                        decodeSizePx = 480,
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (badgeText != null) {
@@ -538,6 +539,7 @@ internal fun RecentTrackCard(
                     artist = primaryArtistName,
                     embeddedUrl = track.artworkUrl,
                     fallbackIcon = Icons.Filled.MusicNote,
+                    decodeSizePx = 480,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (ago != null) {
@@ -620,6 +622,7 @@ internal fun ChartTrackCard(
                         artist = ArtistHelper.primaryArtist(track.artist),
                         embeddedUrl = track.artworkUrl,
                         fallbackIcon = Icons.Filled.TrendingUp,
+                        decodeSizePx = 168,
                         modifier = Modifier.fillMaxSize(),
                     )
                     Box(

@@ -194,17 +194,17 @@ internal object TextMatch {
         if (normWanted == normCandidate) return true
         if (normWanted.isBlank() || normCandidate.isBlank()) return false
 
-        val cleanCandidate = if (artist.isNotBlank()) {
-            val normArtist = normalize(artist)
-            if (normArtist.isNotBlank() && normCandidate.startsWith(normArtist)) {
-                normCandidate.removePrefix(normArtist).trim().removePrefix("-").trim()
-            } else normCandidate
-        } else normCandidate
+        val normArtist = if (artist.isNotBlank()) normalize(artist) else ""
+        fun stripArtistPrefix(norm: String): String =
+            if (normArtist.isNotBlank() && norm.startsWith(normArtist)) {
+                norm.removePrefix(normArtist).trim()
+            } else norm
 
+        val cleanCandidate = stripArtistPrefix(normCandidate)
         if (cleanCandidate == normWanted) return true
 
         val baseWanted = normalize(baseTitle(wantedTitle))
-        val baseCandidate = normalize(baseTitle(cleanCandidate))
+        val baseCandidate = stripArtistPrefix(normalize(baseTitle(candidateTitle)))
         if (baseWanted.isNotBlank() && baseWanted == baseCandidate) return true
 
         val wantedTokens = tokens(wantedTitle)

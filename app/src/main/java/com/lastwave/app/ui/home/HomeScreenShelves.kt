@@ -581,7 +581,11 @@ internal fun ForYouShelf(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            itemsIndexed(tracks) { index, track ->
+            itemsIndexed(
+                tracks,
+                key = { index, track -> "foryou_${track.videoId ?: track.name}_${track.artist}_$index" },
+                contentType = { _, _ -> "foryou_card" },
+            ) { index, track ->
                 Column(
                     Modifier
                         .width(112.dp)
@@ -600,6 +604,7 @@ internal fun ForYouShelf(
                             artist = com.lastwave.app.util.ArtistHelper.primaryArtist(track.artist),
                             embeddedUrl = track.artworkUrl,
                             fallbackIcon = Icons.Filled.MusicNote,
+                            decodeSizePx = 320,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

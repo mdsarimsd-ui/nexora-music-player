@@ -111,18 +111,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -139,6 +129,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lastwave.app.ui.common.topCornerScrollMask
 import com.lastwave.app.ui.feed.cards.CardTokens
 import com.lastwave.app.ui.feed.cards.CardTextArea
 import com.lastwave.app.ui.feed.cards.rememberSquareCardWidth
@@ -146,6 +137,7 @@ import com.lastwave.app.ui.feed.cards.rememberWideCardWidth
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.lastwave.app.data.feed.FeedAlbum
 import com.lastwave.app.data.feed.FeedArtist
 import com.lastwave.app.data.feed.FeedQuickTile
@@ -387,10 +379,6 @@ fun FeedScreen(
         var topBarHeightPx by remember { androidx.compose.runtime.mutableIntStateOf(0) }
         val topBarHeight = with(androidx.compose.ui.platform.LocalDensity.current) { topBarHeightPx.toDp() }
         val listTopInset = if (useFeedGlass) topBarHeight else 0.dp
-        val feedCornerDensity = androidx.compose.ui.platform.LocalDensity.current
-        val feedCornerInsetPx = with(feedCornerDensity) { 8.dp.toPx() }
-        val feedCornerRadiusPx = with(feedCornerDensity) { 28.dp.toPx() }
-        val feedCornerTopPx = with(feedCornerDensity) { listTopInset.toPx() }
         val pullState = androidx.compose.material3.pulltorefresh.rememberPullToRefreshState()
 
         Box(
@@ -789,51 +777,12 @@ fun FeedScreen(
                         // instead of drawing straight to the window. Mask the rounded top
                         // corners at draw time instead, with or without glass (top = 0
                         // when the list starts below the header).
-                        .drawWithContent {
-                            drawContent()
-                            val left = feedCornerInsetPx
-                            val right = size.width - feedCornerInsetPx
-                            val top = feedCornerTopPx
-                            if (right <= left || size.height <= top) return@drawWithContent
-                            val radius = feedCornerRadiusPx
-                                .coerceAtMost((right - left) / 2f)
-                                .coerceAtMost(size.height - top)
-                            if (radius <= 0f) return@drawWithContent
-                            val mask = feedBackgroundColor
-                            drawRect(mask, Offset.Zero, Size(left, top + radius))
-                            // No band above `top`: the content there is what the glass
-                            // header refracts. Masking it left the glass a flat bar.
-                            val topLeft = Path().apply {
-                                moveTo(left, top)
-                                lineTo(left, top + radius)
-                                arcTo(
-                                    Rect(left, top, left + 2f * radius, top + 2f * radius),
-                                    180f,
-                                    90f,
-                                    false,
-                                )
-                                close()
-                            }
-                            drawPath(topLeft, mask)
-                            // Right gutter and corner as ONE path. As a rect plus a
-                            // corner path they met along x = right, and the two
-                            // antialiased edges left a hairline of feed showing through.
-                            val topRight = Path().apply {
-                                moveTo(right, 0f)
-                                lineTo(size.width, 0f)
-                                lineTo(size.width, top + radius)
-                                lineTo(right, top + radius)
-                                arcTo(
-                                    Rect(right - 2f * radius, top, right, top + 2f * radius),
-                                    0f,
-                                    -90f,
-                                    false,
-                                )
-                                lineTo(right, top)
-                                close()
-                            }
-                            drawPath(topRight, mask)
-                        },
+                        .topCornerScrollMask(
+                            maskColor = feedBackgroundColor,
+                            horizontalInset = 8.dp,
+                            cornerRadius = 28.dp,
+                            topInset = listTopInset,
+                        ),
                     contentPadding = PaddingValues(
                         bottom = FloatingNavDefaults.contentBottomPadding(),
                         top = 8.dp + listTopInset,
@@ -1012,7 +961,11 @@ fun FeedScreen(
                                                 }
                                             } else FeedMediaRow(
                                                 content = {
-                                                    itemsIndexed(discoveryTracks) { index, track ->
+                                                    itemsIndexed(
+                                                        discoveryTracks,
+                                                        key = { index, track -> "disc_${track.key}_$index" },
+                                                        contentType = { _, _ -> "feed_track_card" },
+                                                    ) { index, track ->
                                                         val playable = track.toPlayableTrack()
                                                         FeedMediaCard(
                                                             title = track.name,
@@ -1138,7 +1091,11 @@ fun FeedScreen(
                                                 )
                                                 FeedMediaRow(
                                                     content = {
-                                                        itemsIndexed(section.items) { index, track ->
+                                                        itemsIndexed(
+                                                            section.items,
+                                                            key = { index, track -> "bylt_${track.videoId.ifBlank { track.title }}_$index" },
+                                                            contentType = { _, _ -> "feed_track_card" },
+                                                        ) { index, track ->
                                                             FeedMediaCard(
                                                                 title = track.title,
                                                                 subtitle = ArtistHelper.primaryArtist(track.artist),
@@ -1178,7 +1135,11 @@ fun FeedScreen(
                                             )
                                             FeedMediaRow(
                                                 content = {
-                                                    itemsIndexed(state.feedData.freshFinds) { index, track ->
+                                                    itemsIndexed(
+                                                        state.feedData.freshFinds,
+                                                        key = { index, track -> "fresh_${track.videoId.ifBlank { track.title }}_$index" },
+                                                        contentType = { _, _ -> "feed_track_card" },
+                                                    ) { index, track ->
                                                         FeedMediaCard(
                                                             title = track.title,
                                                             subtitle = ArtistHelper.primaryArtist(track.artist),
@@ -1218,7 +1179,11 @@ fun FeedScreen(
                                             )
                                             FeedMediaRow(
                                                 content = {
-                                                    itemsIndexed(state.feedData.jumpBackIn) { index, track ->
+                                                    itemsIndexed(
+                                                        state.feedData.jumpBackIn,
+                                                        key = { index, track -> "recent_${track.name}_${track.artist.displayName}_$index" },
+                                                        contentType = { _, _ -> "recent_track_card" },
+                                                    ) { index, track ->
                                                         RecentTrackCard(
                                                             track = track,
                                                             onClick = { viewModel.playRecentQueue(state.feedData.jumpBackIn, index) },
@@ -1310,7 +1275,11 @@ fun FeedScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                                 modifier = Modifier.padding(top = 12.dp),
                                             ) {
-                                                itemsIndexed(individualTopArtists) { index, artist ->
+                                                itemsIndexed(
+                                                    individualTopArtists,
+                                                    key = { index, artist -> "artist_${artist.browseId ?: artist.name}_$index" },
+                                                    contentType = { _, _ -> "artist_avatar" },
+                                                ) { index, artist ->
                                                     ArtistAvatarCard(
                                                         artist = artist,
                                                         isTop = index < 3,
@@ -1339,7 +1308,11 @@ fun FeedScreen(
                                             )
                                             FeedMediaRow(
                                                 content = {
-                                                    itemsIndexed(state.feedData.heavyRotation) { index, track ->
+                                                    itemsIndexed(
+                                                        state.feedData.heavyRotation,
+                                                        key = { index, track -> "heavy_${track.key}_$index" },
+                                                        contentType = { _, _ -> "feed_track_card" },
+                                                    ) { index, track ->
                                                         FeedMediaCard(
                                                             title = track.name,
                                                             subtitle = ArtistHelper.primaryArtist(track.artist),
@@ -1418,7 +1391,11 @@ fun FeedScreen(
                                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                     modifier = Modifier.padding(top = 12.dp),
                                                 ) {
-                                                    itemsIndexed(rowTracks) { _, track ->
+                                                    itemsIndexed(
+                                                        rowTracks,
+                                                        key = { idx, track -> "row_${track.videoId.ifBlank { track.title }}_$idx" },
+                                                        contentType = { _, _ -> "feed_track_card" },
+                                                    ) { _, track ->
                                                         FeedMediaCard(
                                                             title = track.title,
                                                             subtitle = track.artist,
@@ -1448,7 +1425,11 @@ fun FeedScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 modifier = Modifier.padding(top = 12.dp),
                                             ) {
-                                                itemsIndexed(forYou) { _, track ->
+                                                itemsIndexed(
+                                                    forYou,
+                                                    key = { idx, track -> "foryou_${track.videoId.ifBlank { track.title }}_$idx" },
+                                                    contentType = { _, _ -> "feed_track_card" },
+                                                ) { _, track ->
                                                     FeedMediaCard(
                                                         title = track.title,
                                                         subtitle = track.artist,
@@ -1506,7 +1487,11 @@ fun FeedScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 modifier = Modifier.padding(top = 12.dp),
                                             ) {
-                                                itemsIndexed(savedPlaylists) { _, playlist ->
+                                                itemsIndexed(
+                                                    savedPlaylists,
+                                                    key = { _, playlist -> playlist.id },
+                                                    contentType = { _, _ -> "saved_playlist" },
+                                                ) { _, playlist ->
                                                     FeedMediaCard(
                                                         title = playlist.title,
                                                         subtitle = if (playlist.remoteTrackCount != null && playlist.tracks.isEmpty()) {
@@ -1540,7 +1525,11 @@ fun FeedScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 modifier = Modifier.padding(top = 12.dp),
                                             ) {
-                                                itemsIndexed(instagramTrending) { _, entry ->
+                                                itemsIndexed(
+                                                    instagramTrending,
+                                                    key = { idx, entry -> "ig_${entry.track?.videoId ?: entry.audio}_$idx" },
+                                                    contentType = { _, _ -> "ig_trend" },
+                                                ) { _, entry ->
                                                     InstagramTrendCard(
                                                         entry = entry,
                                                         onClick = {
@@ -1571,7 +1560,11 @@ fun FeedScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 modifier = Modifier.padding(top = 12.dp),
                                             ) {
-                                                itemsIndexed(trendingSongs) { _, track ->
+                                                itemsIndexed(
+                                                    trendingSongs,
+                                                    key = { idx, track -> "trend_${track.videoId.ifBlank { track.title }}_$idx" },
+                                                    contentType = { _, _ -> "feed_track_card" },
+                                                ) { _, track ->
                                                     FeedMediaCard(
                                                         title = track.title,
                                                         subtitle = track.artist,
@@ -1603,7 +1596,11 @@ fun FeedScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 modifier = Modifier.padding(top = 12.dp),
                                             ) {
-                                                itemsIndexed(globalHits) { _, track ->
+                                                itemsIndexed(
+                                                    globalHits,
+                                                    key = { idx, track -> "global_${track.videoId.ifBlank { track.title }}_$idx" },
+                                                    contentType = { _, _ -> "feed_track_card" },
+                                                ) { _, track ->
                                                     FeedMediaCard(
                                                         title = track.title,
                                                         subtitle = track.artist,
@@ -1661,7 +1658,11 @@ fun FeedScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                 modifier = Modifier.padding(top = 12.dp),
                                             ) {
-                                                itemsIndexed(state.feedData.charts.take(15)) { index, track ->
+                                                itemsIndexed(
+                                                    state.feedData.charts.take(15),
+                                                    key = { index, track -> "chart_${track.videoId.ifBlank { track.title }}_$index" },
+                                                    contentType = { _, _ -> "chart_track_card" },
+                                                ) { index, track ->
                                                     ChartTrackCard(
                                                         rank = index + 1,
                                                         track = track,
@@ -2081,6 +2082,7 @@ private fun InstagramTrendCard(
     entry: TrendingInstagramEntry,
     onClick: () -> Unit,
 ) {
+    val context = LocalContext.current
     Box(
         modifier = Modifier
             .width(150.dp)
@@ -2095,7 +2097,12 @@ private fun InstagramTrendCard(
     ) {
         entry.track?.artworkUrl?.let { url ->
             AsyncImage(
-                model = url,
+                model = ImageRequest.Builder(context)
+                    .data(url)
+                    .size(450)
+                    .allowRgb565(true)
+                    .crossfade(140)
+                    .build(),
                 contentDescription = entry.audio,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -2148,6 +2155,7 @@ private fun FeedListRow(
             .fillMaxWidth()
             .clickable { onClick() },
     ) {
+        val context = LocalContext.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2155,7 +2163,12 @@ private fun FeedListRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AsyncImage(
-                model = track.artworkUrl,
+                model = ImageRequest.Builder(context)
+                    .data(track.artworkUrl)
+                    .size(144)
+                    .allowRgb565(true)
+                    .crossfade(140)
+                    .build(),
                 contentDescription = null,
                 modifier = Modifier
                     .size(48.dp)

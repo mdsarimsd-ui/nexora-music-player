@@ -27,6 +27,10 @@ on:
         required: false
         default: ''
 
+concurrency:
+  group: nexora-build-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
 jobs:
   build:
     name: Build Release APK
@@ -54,24 +58,43 @@ jobs:
       - name: Grant Gradle execute permission
         run: chmod +x gradlew
 
-      - name: Verify download, playback and scrobbler regressions
+      - name: Configure Maven Central mirror for CI
+        run: |
+          cat <<'EOF' > "$RUNNER_TEMP/maven-mirror.init.gradle.kts"
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          fun RepositoryHandler.redirectMavenCentral() {
+              withType(MavenArtifactRepository::class.java).configureEach {
+                  val current = url.toString().trimEnd('/')
+                  if (current == "https://repo.maven.apache.org/maven2" || current == "https://repo1.maven.org/maven2") {
+                      setUrl("https://maven-central.storage-download.googleapis.com/maven2")
+                  }
+              }
+          }
+
+          beforeSettings {
+              pluginManagement.repositories.redirectMavenCentral()
+              dependencyResolutionManagement.repositories.redirectMavenCentral()
+          }
+
+          settingsEvaluated {
+              pluginManagement.repositories.redirectMavenCentral()
+              dependencyResolutionManagement.repositories.redirectMavenCentral()
+          }
+
+          allprojects {
+              buildscript.repositories.redirectMavenCentral()
+              repositories.redirectMavenCentral()
+              tasks.withType(org.gradle.api.tasks.testing.Test::class.java).configureEach {
+                  systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+              }
+          }
+          EOF
+
+      - name: Verify full unit test suite
         run: >-
-          ./gradlew :app:testDebugUnitTest
-          --tests 'com.lastwave.app.data.download.YouTubeDownloadResolverTest'
-          --tests 'com.lastwave.app.data.download.TrackDownloadTransferTest'
-          --tests 'com.lastwave.app.data.download.DownloadPayloadValidationTest'
-          --tests 'com.lastwave.app.data.music.AwaitSharedStreamTest'
-          --tests 'com.lastwave.app.data.download.ClearAllDownloadsTest'
-          --tests 'com.lastwave.app.data.download.AudioRestoreScanTest'
-          --tests 'com.lastwave.app.data.download.Mp4FlacRemuxerTest'
-          --tests 'com.lastwave.app.data.download.Fmp4IndexBuilderTest'
-          --tests 'com.lastwave.app.playback.ChunkedRangeDataSourceTest'
-          --tests 'com.lastwave.app.data.music.PlaybackCandidateRaceTest'
-          --tests 'com.lastwave.app.playback.automix.*'
-          --tests 'com.lastwave.app.data.scrobbler.*'
-          --tests 'com.lastwave.app.data.repository.ScrobbleRepositoryTest'
-          --tests 'com.lastwave.app.data.backup.BackupScrobblerCredentialsTest'
-          --tests 'com.lastwave.app.ui.settings.SettingsClearAllDataTest'
+          ./gradlew --init-script "$RUNNER_TEMP/maven-mirror.init.gradle.kts"
+          :app:testDebugUnitTest
           --stacktrace
 
       - name: Upload regression test results
@@ -94,7 +117,7 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.ALIAS || secrets.RELEASE_KEY_ALIAS || 'release_key' }}
           RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --stacktrace
+        run: ./gradlew --init-script "$RUNNER_TEMP/maven-mirror.init.gradle.kts" assembleRelease --stacktrace
 
       - name: Stage Final APK
         id: prep_apk

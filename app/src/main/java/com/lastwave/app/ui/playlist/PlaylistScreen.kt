@@ -93,7 +93,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -115,8 +114,8 @@ import com.lastwave.app.ui.common.ArtworkImage
 import com.lastwave.app.ui.common.ExpressiveHeader
 import com.lastwave.app.ui.common.GroupPosition
 import com.lastwave.app.ui.common.PlaylistCover
-import com.lastwave.app.ui.common.TopCurvedSectionClipShape
 import com.lastwave.app.ui.common.TrackContextMenuSheet
+import com.lastwave.app.ui.common.topCornerScrollMask
 import com.lastwave.app.ui.common.TrackMenuCapabilities
 import com.lastwave.app.ui.common.TrackMenuTarget
 import com.lastwave.app.ui.common.adaptiveContentWidth
@@ -481,7 +480,11 @@ fun PlaylistScreen(
                         verticalArrangement = Arrangement.spacedBy(com.lastwave.app.ui.common.GroupGap),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(TopCurvedSectionClipShape(horizontalInset = 16.dp, cornerRadius = 28.dp)),
+                            .topCornerScrollMask(
+                                maskColor = MaterialTheme.colorScheme.background,
+                                horizontalInset = 16.dp,
+                                cornerRadius = 28.dp,
+                            ),
                     ) {
                         if (hasHeroRow) {
                             item(key = "heroes_side_by_side", contentType = "heroes_side_by_side") {

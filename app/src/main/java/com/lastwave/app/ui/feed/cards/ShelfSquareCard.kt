@@ -50,6 +50,7 @@ fun ShelfSquareCard(
                 artworkUrl = artworkUrl,
                 fallbackIcon = fallbackIcon,
                 modifier = Modifier.fillMaxSize(),
+                decodeSizePx = 480,
                 onAspect = art.onAspect,
             )
         }

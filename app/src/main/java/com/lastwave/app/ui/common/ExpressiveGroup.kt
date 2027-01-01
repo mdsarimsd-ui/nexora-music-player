@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
@@ -112,23 +114,39 @@ fun groupPositionFor(index: Int, count: Int): GroupPosition = when {
  * (radius [cornerRadius]) at the horizontal margins ([horizontalInset]), preventing sharp
  * 90° boxy cuts when scrolling.
  */
+private class CachedTopOutline(
+    val size: Size,
+    val density: Float,
+    val outline: Outline,
+)
+
 class TopCurvedSectionClipShape(
     val horizontalInset: Dp = 16.dp,
     val cornerRadius: Dp = GroupOuterRadius,
     val topInset: Dp = 0.dp,
 ) : Shape {
+    @Volatile
+    private var cachedOutline: CachedTopOutline? = null
+
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
+        val currentDensity = density.density
+        val cached = cachedOutline
+        if (cached != null && cached.size == size && cached.density == currentDensity) {
+            return cached.outline
+        }
         val insetPx = with(density) { horizontalInset.toPx() }
         val radiusPx = with(density) { cornerRadius.toPx() }
         val topOffsetPx = with(density) { topInset.toPx() }
         val left = insetPx
         val right = size.width - insetPx
         if (right <= left || size.height <= topOffsetPx) {
-            return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
+            val rect = Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
+            cachedOutline = CachedTopOutline(size, currentDensity, rect)
+            return rect
         }
         val r = radiusPx.coerceAtMost((right - left) / 2f).coerceAtMost(size.height - topOffsetPx)
 
@@ -153,7 +171,9 @@ class TopCurvedSectionClipShape(
             lineTo(size.width, size.height)
             close()
         }
-        return Outline.Generic(path)
+        return Outline.Generic(path).also {
+            cachedOutline = CachedTopOutline(size, currentDensity, it)
+        }
     }
 
     override fun equals(other: Any?): Boolean {
@@ -169,6 +189,71 @@ class TopCurvedSectionClipShape(
         result = 31 * result + cornerRadius.hashCode()
         result = 31 * result + topInset.hashCode()
         return result
+    }
+}
+
+/**
+ * Masks the top-left and top-right corners of a scrolling list at draw time using [drawWithCache],
+ * matching [TopCurvedSectionClipShape] visually without forcing an offscreen clipping layer or
+ * allocating [Path] instances per scroll frame. No band is drawn above [topInset] so translucent
+ * glass headers continue to refract scrolled content underneath.
+ */
+fun Modifier.topCornerScrollMask(
+    maskColor: Color,
+    horizontalInset: Dp = 16.dp,
+    cornerRadius: Dp = GroupOuterRadius,
+    topInset: Dp = 0.dp,
+): Modifier = drawWithCache {
+    val left = horizontalInset.toPx()
+    val right = size.width - left
+    val top = topInset.toPx()
+    val radius = if (right > left && size.height > top) {
+        cornerRadius.toPx()
+            .coerceAtMost((right - left) / 2f)
+            .coerceAtMost(size.height - top)
+    } else {
+        0f
+    }
+    val topLeft = if (radius > 0f) {
+        Path().apply {
+            moveTo(left, top)
+            lineTo(left, top + radius)
+            arcTo(
+                Rect(left, top, left + 2f * radius, top + 2f * radius),
+                180f,
+                90f,
+                false,
+            )
+            close()
+        }
+    } else {
+        null
+    }
+    val topRight = if (radius > 0f) {
+        Path().apply {
+            moveTo(right, 0f)
+            lineTo(size.width, 0f)
+            lineTo(size.width, top + radius)
+            lineTo(right, top + radius)
+            arcTo(
+                Rect(right - 2f * radius, top, right, top + 2f * radius),
+                0f,
+                -90f,
+                false,
+            )
+            lineTo(right, top)
+            close()
+        }
+    } else {
+        null
+    }
+    onDrawWithContent {
+        drawContent()
+        if (radius > 0f && topLeft != null && topRight != null) {
+            drawRect(maskColor, Offset.Zero, Size(left, top + radius))
+            drawPath(topLeft, maskColor)
+            drawPath(topRight, maskColor)
+        }
     }
 }
 

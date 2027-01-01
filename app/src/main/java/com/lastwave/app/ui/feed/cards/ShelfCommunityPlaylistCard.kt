@@ -203,16 +203,38 @@ private fun CollageCover(urls: List<String>, fallback: String?, modifier: Modifi
 
 /** Supplied YouTube art only; preview cards do not need additional artwork-provider requests. */
 @Composable
-internal fun PreviewArtwork(url: String?, fallbackIcon: ImageVector, modifier: Modifier, fallbackUrl: String? = null) {
+internal fun PreviewArtwork(
+    url: String?,
+    fallbackIcon: ImageVector,
+    modifier: Modifier,
+    fallbackUrl: String? = null,
+    decodeSizePx: Int = 256,
+) {
     val context = LocalContext.current
     Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
         Icon(fallbackIcon, null, Modifier.fillMaxSize(0.4f), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         if (!fallbackUrl.isNullOrBlank() && fallbackUrl != url) {
-            AsyncImage(fallbackUrl, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(fallbackUrl)
+                    .size(decodeSizePx)
+                    .allowRgb565(true)
+                    .build(),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
         }
         AsyncImage(
-            model = ImageRequest.Builder(context).data(url).crossfade(180).build(),
-            contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+            model = ImageRequest.Builder(context)
+                .data(url)
+                .size(decodeSizePx)
+                .allowRgb565(true)
+                .crossfade(140)
+                .build(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
         )
     }
 }
@@ -224,8 +246,12 @@ private fun CommunitySongRow(song: YouTubeMusicTrack, plays: String?, height: Dp
             .cardPressable(onClick = onClick).semantics { contentDescription = "Play ${song.title}, ${song.artist}" },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PreviewArtwork(song.artworkUrl, Icons.Filled.MusicNote,
-            Modifier.size(44.dp).clip(RoundedCornerShape(CardTokens.coverCornerRadius)))
+        PreviewArtwork(
+            song.artworkUrl,
+            Icons.Filled.MusicNote,
+            Modifier.size(44.dp).clip(RoundedCornerShape(CardTokens.coverCornerRadius)),
+            decodeSizePx = 144,
+        )
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(song.title, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold,

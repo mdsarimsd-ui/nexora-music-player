@@ -20,6 +20,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [33])
 class ShareIntentTest {
 
     private lateinit var context: Context
@@ -75,6 +76,36 @@ class ShareIntentTest {
 
     @Test
     fun saveImageToGallery_insertsIntoMediaStoreAndReturnsContentUri() = runTest {
+        val mediaFile = java.io.File(context.cacheDir, "mediastore_test.png")
+        val authority = android.provider.MediaStore.AUTHORITY
+        val insertedUri = Uri.parse("content://$authority/external/images/media/1")
+        var updatedIsPending: Int? = null
+        val provider = object : android.content.ContentProvider() {
+            override fun onCreate() = true
+            override fun insert(uri: Uri, values: android.content.ContentValues?): Uri = insertedUri
+            override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor =
+                android.os.ParcelFileDescriptor.open(
+                    mediaFile,
+                    android.os.ParcelFileDescriptor.MODE_CREATE or
+                        android.os.ParcelFileDescriptor.MODE_TRUNCATE or
+                        android.os.ParcelFileDescriptor.MODE_READ_WRITE,
+                )
+            override fun update(
+                uri: Uri,
+                values: android.content.ContentValues?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+            ): Int {
+                updatedIsPending = values?.getAsInteger(android.provider.MediaStore.Images.Media.IS_PENDING)
+                return 1
+            }
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?) = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+            override fun getType(uri: Uri) = "image/png"
+        }
+        provider.attachInfo(context, android.content.pm.ProviderInfo().apply { this.authority = authority })
+        org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(authority, provider)
+
         val result = fileExportHelper.saveImageToGallery(
             bitmap = sampleBitmap,
             title = "Saved Lyrics Card",
@@ -82,7 +113,10 @@ class ShareIntentTest {
 
         assertThat(result.isSuccess).isTrue()
         val uri = result.getOrNull()
-        assertThat(uri).isNotNull()
+        assertThat(uri).isEqualTo(insertedUri)
         assertThat(uri!!.scheme).isEqualTo("content")
+        assertThat(mediaFile.exists()).isTrue()
+        assertThat(mediaFile.length()).isGreaterThan(0L)
+        assertThat(updatedIsPending).isEqualTo(0)
     }
 }

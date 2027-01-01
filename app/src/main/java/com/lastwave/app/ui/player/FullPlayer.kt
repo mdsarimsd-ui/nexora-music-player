@@ -64,7 +64,6 @@ import androidx.compose.ui.graphics.lerp
 import kotlin.math.cos
 import kotlin.math.sin
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.layout.boundsInRoot
@@ -768,16 +767,12 @@ internal fun FullPlayer(
                 fluidBeatSyncEnabled = fluidBeatSyncEnabled,
                 fallback = {
                     val staticBlurTransform = remember(currentTab) {
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                            listOf(
-                                BlurTransformation(
-                                    radius = if (currentTab == FullPlayerTab.LYRICS) 25 else 18,
-                                    maxDimension = 100,
-                                )
+                        listOf(
+                            BlurTransformation(
+                                radius = if (currentTab == FullPlayerTab.LYRICS) 25 else 18,
+                                maxDimension = 100,
                             )
-                        } else {
-                            emptyList()
-                        }
+                        )
                     }
                     PlayerArtwork(
                         track = track,
@@ -787,18 +782,7 @@ internal fun FullPlayer(
                                 scaleX = 1.35f
                                 scaleY = 1.35f
                                 alpha = 0.9f
-                            }
-                            .then(
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    if (currentTab == FullPlayerTab.LYRICS) {
-                                        Modifier.blur(36.dp)
-                                    } else {
-                                        Modifier.blur(20.dp)
-                                    }
-                                } else {
-                                    Modifier
-                                }
-                            ),
+                            },
                         corner = 0.dp,
                         decodeSizePx = 200,
                         transformations = staticBlurTransform,
@@ -1062,6 +1046,9 @@ internal fun FullPlayer(
                                 .fillMaxSize()
                                 .background(AppleMusicFallbackGradient.last())
                         )
+                        val landscapeBlurTransform = remember {
+                            listOf(BlurTransformation(radius = 25, maxDimension = 100))
+                        }
                         PlayerArtwork(
                             track = track,
                             modifier = Modifier
@@ -1070,21 +1057,10 @@ internal fun FullPlayer(
                                     scaleX = 1.35f
                                     scaleY = 1.35f
                                     alpha = 0.62f
-                                }
-                                .then(
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        Modifier.blur(46.dp)
-                                    } else {
-                                        Modifier
-                                    }
-                                ),
+                                },
                             corner = 0.dp,
                             decodeSizePx = 200,
-                            transformations = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                                listOf(BlurTransformation(radius = 25, maxDimension = 100))
-                            } else {
-                                emptyList()
-                            },
+                            transformations = landscapeBlurTransform,
                         )
                         Box(
                             Modifier

@@ -555,7 +555,7 @@ fun Modifier.drawInteractiveGlass(
                                 -l,
                             )
                         }
-                    ) * (blurScale * (if (glassStyle == GlassStyle.BOLD) 2.8f else 1f)) +
+                    ) * (blurScale * (if (glassStyle == GlassStyle.BOLD) 1.55f else 1f)) +
                         GlassRecipe.PRESS_BLUR_DP.dp.toPx() * press,
                 )
                 lens(
@@ -702,7 +702,7 @@ fun Modifier.headerLiquidGlass(
 }
 
 private object HeaderGlassRecipe {
-    const val BLUR_DP = 24f
+    const val BLUR_DP = 18f
     const val SATURATION = 1.6f
     const val BRIGHTNESS_DARK = 0f
     const val BRIGHTNESS_LIGHT = 0.04f

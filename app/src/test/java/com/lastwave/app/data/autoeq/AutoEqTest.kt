@@ -165,13 +165,17 @@ class AutoEqTest {
     @Test
     fun presetCurvesHaveTheExpectedShape() {
         val bass = PeqPresets.byId("bass_boost")!!
-        assertThat(PeqMath.responseDb(bass.settings, 80.0)).isGreaterThan(2.0)
+        assertThat(PeqMath.filtersDb(bass.settings.filters, 80.0)).isGreaterThan(2.0)
+        assertThat(PeqMath.responseDb(bass.settings, 80.0) - PeqMath.responseDb(bass.settings, 4000.0))
+            .isGreaterThan(2.0)
         assertThat(PeqMath.responseDb(bass.settings, 4000.0)).isLessThan(0.5)
 
         val flat = PeqPresets.byId("flat")!!
         assertThat(flat.settings.isFlat).isTrue()
 
         val vocal = PeqPresets.byId("vocal")!!
-        assertThat(PeqMath.responseDb(vocal.settings, 3000.0)).isGreaterThan(1.0)
+        assertThat(PeqMath.filtersDb(vocal.settings.filters, 3000.0)).isGreaterThan(1.0)
+        assertThat(PeqMath.responseDb(vocal.settings, 3000.0) - PeqMath.responseDb(vocal.settings, 300.0))
+            .isGreaterThan(1.0)
     }
 }

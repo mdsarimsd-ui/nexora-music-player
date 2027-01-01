@@ -897,12 +897,12 @@ internal fun PlayableTrack.isImportedLocalFile(): Boolean =
 
 internal val PlayerSheetOpenSpec = spring<Float>(
     dampingRatio = 0.88f,
-    stiffness = 110f,
+    stiffness = 260f,
     visibilityThreshold = 0.001f,
 )
 internal val PlayerSheetCloseSpec = spring<Float>(
     dampingRatio = 0.92f,
-    stiffness = 95f,
+    stiffness = 280f,
     visibilityThreshold = 0.001f,
 )
 

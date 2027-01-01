@@ -51,6 +51,7 @@ fun ShelfWideCard(
                 fallbackIcon = fallbackIcon,
                 modifier = Modifier.fillMaxSize(),
                 cornerRadius = CardTokens.coverCornerRadius,
+                decodeSizePx = 480,
                 onAspect = art.onAspect,
             )
         }

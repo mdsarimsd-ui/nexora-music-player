@@ -941,6 +941,8 @@
     <string name="search_explore">Explore genres &amp; moods</string>
     <string name="search_no_results">No results found for “%1$s”</string>
     <string name="search_insert_cd">Insert into search bar</string>
+    <string name="search_show_more">Show more</string>
+    <string name="search_loading_more">Loading more…</string>
     <string name="search_remove_cd">Remove from history</string>
     <string name="search_follow_cd">Follow %1$s on Last.fm</string>
     <string name="search_unfollow_cd">Unfollow %1$s on Last.fm</string>

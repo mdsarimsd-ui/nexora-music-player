@@ -36,6 +36,8 @@ data class SearchUiState(
     val songSuggestions: List<SearchResultItem> = emptyList(),
     val recentSearches: List<String> = emptyList(),
     val isShowingSuggestions: Boolean = false,
+    val continuationToken: String? = null,
+    val isLoadingMore: Boolean = false,
 )
 
 /**
@@ -56,6 +58,7 @@ class SearchViewModel @Inject constructor(
     private var debounceJob: Job? = null
     private var suggestionsJob: Job? = null
     private var searchJob: Job? = null
+    private var loadMoreJob: Job? = null
     private var searchQueueJob: Job? = null
     private var lastIssuedQuery: String = ""
 
@@ -79,12 +82,15 @@ class SearchViewModel @Inject constructor(
         if (query.isBlank()) {
             musicPlayer.cancelSearchResultWarm()
             searchJob?.cancel()
+            loadMoreJob?.cancel()
             _uiState.update {
                 it.copy(
                     status = SearchStatus.IDLE,
                     results = emptyList(),
                     suggestions = emptyList(),
                     isShowingSuggestions = false,
+                    continuationToken = null,
+                    isLoadingMore = false,
                 )
             }
             return
@@ -108,12 +114,15 @@ class SearchViewModel @Inject constructor(
 
     fun setTab(tab: SearchTab) {
         if (_uiState.value.tab == tab) return
+        loadMoreJob?.cancel()
         _uiState.update {
             it.copy(
                 tab = tab,
                 songSuggestions = emptyList(),
                 isShowingSuggestions = false,
                 results = emptyList(),
+                continuationToken = null,
+                isLoadingMore = false,
                 status = if (it.query.isBlank()) SearchStatus.IDLE else SearchStatus.LOADING,
             )
         }
@@ -148,6 +157,7 @@ class SearchViewModel @Inject constructor(
 
     private fun triggerSearch(query: String, saveToHistory: Boolean) {
         searchJob?.cancel()
+        loadMoreJob?.cancel()
         searchJob = viewModelScope.launch {
             runSearch(query, saveToHistory)
         }
@@ -238,29 +248,84 @@ class SearchViewModel @Inject constructor(
     private suspend fun runSearch(query: String, saveToHistory: Boolean) {
         val tab = _uiState.value.tab
         lastIssuedQuery = query
-        _uiState.update { it.copy(status = SearchStatus.LOADING) }
+        _uiState.update {
+            it.copy(
+                status = SearchStatus.LOADING,
+                continuationToken = null,
+                isLoadingMore = false,
+            )
+        }
         if (saveToHistory) {
             historyRepository.add(query)
         }
         try {
-            val results = repository.search(tab, query)
+            val page = repository.searchPage(tab, query)
             // Stale-response guard: discard if the user has typed something
             // new since this call was issued.
             if (lastIssuedQuery != query || _uiState.value.query.trim() != query.trim() || _uiState.value.tab != tab) return
             _uiState.update {
                 it.copy(
-                    status = if (results.isEmpty()) SearchStatus.EMPTY else SearchStatus.RESULTS,
-                    results = results,
-                    songSuggestions = if (tab == SearchTab.TRACKS) results.take(5) else emptyList(),
+                    status = if (page.items.isEmpty()) SearchStatus.EMPTY else SearchStatus.RESULTS,
+                    results = page.items,
+                    songSuggestions = if (tab == SearchTab.TRACKS) page.items.take(5) else emptyList(),
+                    continuationToken = page.continuationToken,
+                    isLoadingMore = false,
                 )
             }
             if (tab == SearchTab.TRACKS) {
-                musicPlayer.warmLikelyPlays(results.map { it.toPlayableTrack() })
+                musicPlayer.warmLikelyPlays(page.items.map { it.toPlayableTrack() })
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (lastIssuedQuery != query || _uiState.value.query.trim() != query.trim() || _uiState.value.tab != tab) return
-            _uiState.update { it.copy(status = SearchStatus.EMPTY, results = emptyList()) }
+            _uiState.update {
+                it.copy(
+                    status = SearchStatus.EMPTY,
+                    results = emptyList(),
+                    continuationToken = null,
+                    isLoadingMore = false,
+                )
+            }
+        }
+    }
+
+    fun loadMore() {
+        val snapshot = _uiState.value
+        val token = snapshot.continuationToken
+        val query = snapshot.query.trim()
+        val tab = snapshot.tab
+        if (snapshot.isLoadingMore || token.isNullOrBlank() || query.isBlank()) return
+
+        loadMoreJob?.cancel()
+        loadMoreJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMore = true) }
+            try {
+                val page = repository.searchPage(tab, query, continuationToken = token)
+                val current = _uiState.value
+                if (current.query.trim() != query || current.tab != tab || current.continuationToken != token) {
+                    return@launch
+                }
+                val existingKeys = current.results.mapTo(HashSet(current.results.size)) { item ->
+                    item.entityId ?: item.videoId ?: item.url.ifBlank { "${item.name}|${item.artist.orEmpty()}" }
+                }
+                val appended = page.items.filter { item ->
+                    val key = item.entityId ?: item.videoId ?: item.url.ifBlank { "${item.name}|${item.artist.orEmpty()}" }
+                    existingKeys.add(key)
+                }
+                _uiState.update {
+                    it.copy(
+                        results = it.results + appended,
+                        continuationToken = page.continuationToken,
+                        isLoadingMore = false,
+                    )
+                }
+                if (tab == SearchTab.TRACKS && appended.isNotEmpty()) {
+                    musicPlayer.warmLikelyPlays(appended.take(4).map { it.toPlayableTrack() })
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _uiState.update { it.copy(isLoadingMore = false) }
+            }
         }
     }
 
@@ -269,6 +334,7 @@ class SearchViewModel @Inject constructor(
         debounceJob?.cancel()
         suggestionsJob?.cancel()
         searchJob?.cancel()
+        loadMoreJob?.cancel()
         _uiState.update {
             it.copy(
                 query = "",
@@ -277,6 +343,8 @@ class SearchViewModel @Inject constructor(
                 suggestions = emptyList(),
                 songSuggestions = emptyList(),
                 isShowingSuggestions = false,
+                continuationToken = null,
+                isLoadingMore = false,
             )
         }
     }

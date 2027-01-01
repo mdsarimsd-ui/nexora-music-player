@@ -44,6 +44,12 @@ data class SearchResultItem(
     val trackNumber: Int? = null,
 )
 
+@Immutable
+data class SearchResultPage(
+    val items: List<SearchResultItem>,
+    val continuationToken: String? = null,
+)
+
 /**
  * Account-free YouTube Music search for songs, artists, albums and playlists,
  * plus instant offline search across indexed device audio and offline playlists.
@@ -59,8 +65,8 @@ class SearchRepository @Inject constructor(
     private val localOfflineRepository: LocalOfflineRepository,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
-    private val searchCache = object : LinkedHashMap<String, List<SearchResultItem>>(80, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchResultItem>>?): Boolean {
+    private val searchCache = object : LinkedHashMap<String, SearchResultPage>(80, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SearchResultPage>?): Boolean {
             return size > 80
         }
     }
@@ -90,89 +96,127 @@ class SearchRepository @Inject constructor(
         emptyList()
     }
 
-    suspend fun search(tab: SearchTab, query: String): List<SearchResultItem> {
+    suspend fun search(tab: SearchTab, query: String): List<SearchResultItem> =
+        searchPage(tab, query).items
+
+    suspend fun searchPage(
+        tab: SearchTab,
+        query: String,
+        continuationToken: String? = null,
+    ): SearchResultPage {
         val trimmed = query.trim()
-        if (trimmed.isBlank()) return emptyList()
+        if (trimmed.isBlank() && continuationToken.isNullOrBlank()) return SearchResultPage(emptyList())
+        val isInitialPage = continuationToken.isNullOrBlank()
         val cacheKey = "${tab.name}:${trimmed.lowercase()}"
-        if (tab != SearchTab.LOCAL) {
+        if (isInitialPage && tab != SearchTab.LOCAL) {
             synchronized(cacheLock) {
                 searchCache[cacheKey]?.let { return it }
             }
         }
 
-        val results = when (tab) {
-            SearchTab.TRACKS -> innerTube.searchSongs(trimmed).map { track ->
-                SearchResultItem(
-                    name = track.title,
-                    artist = track.artist,
-                    artworkUrl = track.artworkUrl,
-                    subtitle = track.album,
-                    videoId = track.videoId,
-                    entityId = track.videoId,
-                    durationMs = track.durationSeconds?.takeIf { it > 0 }?.times(1_000L),
+        val page = when (tab) {
+            SearchTab.TRACKS -> {
+                val res = innerTube.searchSongsPage(trimmed, continuationToken = continuationToken)
+                SearchResultPage(
+                    items = res.items.map { track ->
+                        SearchResultItem(
+                            name = track.title,
+                            artist = track.artist,
+                            artworkUrl = track.artworkUrl,
+                            subtitle = track.album,
+                            videoId = track.videoId,
+                            entityId = track.videoId,
+                            durationMs = track.durationSeconds?.takeIf { it > 0 }?.times(1_000L),
+                        )
+                    },
+                    continuationToken = res.continuationToken,
                 )
             }
-            SearchTab.LOCAL -> searchLocal(trimmed)
-            SearchTab.ARTISTS -> innerTube.searchArtists(trimmed).map { artist ->
-                SearchResultItem(
-                    name = artist.name,
-                    artworkUrl = artist.artworkUrl,
-                    subtitle = artist.subtitle,
-                    entityId = artist.browseId,
+            SearchTab.LOCAL -> if (isInitialPage) SearchResultPage(searchLocal(trimmed)) else SearchResultPage(emptyList())
+            SearchTab.ARTISTS -> {
+                val res = innerTube.searchArtistsPage(trimmed, continuationToken = continuationToken)
+                SearchResultPage(
+                    items = res.items.map { artist ->
+                        SearchResultItem(
+                            name = artist.name,
+                            artworkUrl = artist.artworkUrl,
+                            subtitle = artist.subtitle,
+                            entityId = artist.browseId,
+                        )
+                    },
+                    continuationToken = res.continuationToken,
                 )
             }
             SearchTab.ALBUMS -> {
-                val albums = innerTube.searchAlbums(trimmed)
-                val finalAlbums = if (albums.isEmpty() && !trimmed.lowercase().contains("album")) {
-                    innerTube.searchAlbums("$trimmed album")
-                } else albums
-                finalAlbums.map { album ->
-                    SearchResultItem(
-                        name = album.name,
-                        artist = album.artist,
-                        artworkUrl = album.artworkUrl,
-                        subtitle = album.subtitle,
-                        entityId = album.browseId,
-                    )
-                }
-            }
-            SearchTab.PLAYLISTS -> innerTube.searchPlaylists(trimmed).map { playlist ->
-                SearchResultItem(
-                    name = playlist.title,
-                    artist = playlist.author,
-                    artworkUrl = playlist.artworkUrl,
-                    subtitle = playlist.author?.takeIf(String::isNotBlank) ?: "YouTube Music playlist",
-                    entityId = playlist.id,
+                val res = innerTube.searchAlbumsPage(trimmed, continuationToken = continuationToken)
+                val finalPage = if (isInitialPage && res.items.isEmpty() && !trimmed.lowercase().contains("album")) {
+                    innerTube.searchAlbumsPage("$trimmed album")
+                } else res
+                SearchResultPage(
+                    items = finalPage.items.map { album ->
+                        SearchResultItem(
+                            name = album.name,
+                            artist = album.artist,
+                            artworkUrl = album.artworkUrl,
+                            subtitle = album.subtitle,
+                            entityId = album.browseId,
+                        )
+                    },
+                    continuationToken = finalPage.continuationToken,
                 )
             }
-            SearchTab.PODCASTS -> innerTube.searchPodcasts(trimmed).map { episode ->
-                SearchResultItem(
-                    name = episode.title,
-                    artist = episode.showTitle ?: "Podcast",
-                    artworkUrl = episode.artworkUrl,
-                    subtitle = listOfNotNull(episode.showTitle, episode.publishedLabel)
-                        .filter(String::isNotBlank)
-                        .joinToString(" • ")
-                        .ifBlank { "Podcast" },
-                    videoId = episode.videoId,
-                    entityId = episode.videoId,
-                    durationMs = episode.durationMs,
-                    showId = episode.showId,
+            SearchTab.PLAYLISTS -> {
+                val res = innerTube.searchPlaylistsPage(trimmed, continuationToken = continuationToken)
+                SearchResultPage(
+                    items = res.items.map { playlist ->
+                        SearchResultItem(
+                            name = playlist.title,
+                            artist = playlist.author,
+                            artworkUrl = playlist.artworkUrl,
+                            subtitle = playlist.author?.takeIf(String::isNotBlank) ?: "YouTube Music playlist",
+                            entityId = playlist.id,
+                        )
+                    },
+                    continuationToken = res.continuationToken,
                 )
+            }
+            SearchTab.PODCASTS -> if (isInitialPage) {
+                SearchResultPage(
+                    items = innerTube.searchPodcasts(trimmed).map { episode ->
+                        SearchResultItem(
+                            name = episode.title,
+                            artist = episode.showTitle ?: "Podcast",
+                            artworkUrl = episode.artworkUrl,
+                            subtitle = listOfNotNull(episode.showTitle, episode.publishedLabel)
+                                .filter(String::isNotBlank)
+                                .joinToString(" • ")
+                                .ifBlank { "Podcast" },
+                            videoId = episode.videoId,
+                            entityId = episode.videoId,
+                            durationMs = episode.durationMs,
+                            showId = episode.showId,
+                        )
+                    },
+                )
+            } else {
+                SearchResultPage(emptyList())
             }
             // No shared key: user search needs a personal key, otherwise empty.
-            SearchTab.USERS -> {
+            SearchTab.USERS -> if (isInitialPage) {
                 val key = sessionPreferences.awaitLoadedSession().apiKey
-                if (key.isBlank()) emptyList() else lookupUser(key, trimmed)
-            }
-        }.filter { it.name.isNotBlank() }
-
-        if (tab != SearchTab.LOCAL && results.isNotEmpty()) {
-            synchronized(cacheLock) {
-                searchCache[cacheKey] = results
+                SearchResultPage(if (key.isBlank()) emptyList() else lookupUser(key, trimmed))
+            } else {
+                SearchResultPage(emptyList())
             }
         }
-        return results
+
+        val filteredPage = page.copy(items = page.items.filter { it.name.isNotBlank() })
+        if (isInitialPage && tab != SearchTab.LOCAL && filteredPage.items.isNotEmpty()) {
+            synchronized(cacheLock) {
+                searchCache[cacheKey] = filteredPage
+            }
+        }
+        return filteredPage
     }
 
     private suspend fun searchLocal(query: String): List<SearchResultItem> {

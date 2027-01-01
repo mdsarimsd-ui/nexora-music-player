@@ -13,6 +13,7 @@ import com.lastwave.app.data.podcast.PodcastEpisodePage
 import com.lastwave.app.data.podcast.PodcastParser
 import com.lastwave.app.data.podcast.PodcastShelf
 import com.lastwave.app.data.podcast.PodcastShowPage
+import java.net.URLEncoder
 import java.util.Locale
 import com.lastwave.app.data.music.potoken.BotGuardTokenGenerator
 import com.lastwave.app.data.music.potoken.PoTokenResult
@@ -1310,14 +1311,56 @@ class InnerTubeMusicApi @Inject constructor(
         return findString(renderer, "setVideoId") ?: findString(renderer, "playlistSetVideoId")
     }
 
-    suspend fun searchSongs(
+    data class SearchPage<T>(
+        val items: List<T>,
+        val continuationToken: String? = null,
+    )
+
+    private suspend fun searchContinuation(token: String, config: WebConfig): JsonObject {
+        val encodedToken = URLEncoder.encode(token, "UTF-8")
+        return post(
+            url = "$MUSIC_API/search?ctoken=$encodedToken&continuation=$encodedToken&type=next&key=${config.apiKey}&prettyPrint=false",
+            body = buildJsonObject {
+                put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
+                put("continuation", token)
+            },
+            clientName = "WEB_REMIX",
+            clientVersion = config.clientVersion,
+            userAgent = WEB_USER_AGENT,
+            callTimeoutMs = SEARCH_REQUEST_TIMEOUT_MS,
+        )
+    }
+
+    private fun sortSongSearchResults(candidates: List<YouTubeMusicTrack>): List<YouTubeMusicTrack> =
+        candidates
+            .distinctBy { it.videoId }
+            .filter { it.videoId.isNotBlank() }
+            .sortedWith(
+                compareByDescending<YouTubeMusicTrack> {
+                    val isYtMusicThumb = it.artworkUrl?.let { url ->
+                        (url.contains("googleusercontent.com") || url.contains("ggpht.com")) && !url.contains("ytimg.com")
+                    } ?: false
+                    (if (isYtMusicThumb) 2 else 0) + (if (!it.album.isNullOrBlank()) 1 else 0)
+                }
+            )
+
+    suspend fun searchSongsPage(
         query: String,
-        limit: Int = 30,
+        continuationToken: String? = null,
         prefetchStreams: Boolean = false,
-    ): List<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
+    ): SearchPage<YouTubeMusicTrack> = withContext(Dispatchers.IO) {
+        if (query.isBlank() && continuationToken.isNullOrBlank()) return@withContext SearchPage(emptyList())
         var config = getWebConfig()
-        suspend fun runSearch(params: String?): List<YouTubeMusicTrack> {
+
+        if (!continuationToken.isNullOrBlank()) {
+            val root = runCatching { searchContinuation(continuationToken, config) }.getOrNull()
+                ?: return@withContext SearchPage(emptyList())
+            val tracks = sortSongSearchResults(parseSongRenderers(root))
+            val nextToken = genericContinuationToken(root)?.takeUnless { it == continuationToken }
+            return@withContext SearchPage(tracks, nextToken)
+        }
+
+        suspend fun runSearch(params: String?): Pair<List<YouTubeMusicTrack>, String?> {
             val body = buildJsonObject {
                 put("context", context("WEB_REMIX", config.clientVersion, config.visitorData))
                 put("query", query.trim())
@@ -1331,12 +1374,17 @@ class InnerTubeMusicApi @Inject constructor(
                 userAgent = WEB_USER_AGENT,
                 callTimeoutMs = SEARCH_REQUEST_TIMEOUT_MS,
             )
-            return parseSongRenderers(root)
+            return parseSongRenderers(root) to genericContinuationToken(root)
         }
-        var filtered = runCatching { runSearch("EgWKAQIIAWoKEAkQBRAKEAMQBA==") }.getOrDefault(emptyList())
+
+        var (filtered, nextToken) = runCatching { runSearch("EgWKAQIIAWoKEAkQBRAKEAMQBA==") }
+            .getOrDefault(emptyList<YouTubeMusicTrack>() to null)
         // Unfiltered POST only when the filtered search came back empty (rare miss).
         var results = if (filtered.isEmpty()) {
-            runCatching { runSearch(null) }.getOrDefault(emptyList())
+            val unfiltered = runCatching { runSearch(null) }
+                .getOrDefault(emptyList<YouTubeMusicTrack>() to null)
+            nextToken = unfiltered.second
+            unfiltered.first
         } else {
             filtered
         }
@@ -1346,17 +1394,23 @@ class InnerTubeMusicApi @Inject constructor(
             if (isValidVisitorData(freshVisitor)) {
                 config = WebConfig(FALLBACK_WEB_KEY, FALLBACK_WEB_VERSION, freshVisitor)
                 webConfig = config
-                filtered = runCatching { runSearch("EgWKAQIIAWoKEAkQBRAKEAMQBA==") }.getOrDefault(emptyList())
-                results = if (filtered.isEmpty()) {
-                    runCatching { runSearch(null) }.getOrDefault(emptyList())
+                val retryFiltered = runCatching { runSearch("EgWKAQIIAWoKEAkQBRAKEAMQBA==") }
+                    .getOrDefault(emptyList<YouTubeMusicTrack>() to null)
+                if (retryFiltered.first.isEmpty()) {
+                    val retryUnfiltered = runCatching { runSearch(null) }
+                        .getOrDefault(emptyList<YouTubeMusicTrack>() to null)
+                    results = retryUnfiltered.first
+                    nextToken = retryUnfiltered.second
                 } else {
-                    filtered
+                    results = retryFiltered.first
+                    nextToken = retryFiltered.second
                 }
             }
         }
         val candidates = if (results.isNotEmpty()) {
             results
         } else {
+            nextToken = null
             // Fallback: in regions or on networks where YouTube Music (WEB_REMIX) is blocked/restricted,
             // query YouTube's standard web endpoint using the WEB client.
             runCatching {
@@ -1378,21 +1432,19 @@ class InnerTubeMusicApi @Inject constructor(
             }.getOrDefault(emptyList())
         }
 
-        val finalResults = candidates
-            .distinctBy { it.videoId }
-            .filter { it.videoId.isNotBlank() }
-            .sortedWith(
-                compareByDescending<YouTubeMusicTrack> {
-                    val isYtMusicThumb = it.artworkUrl?.let { url ->
-                        (url.contains("googleusercontent.com") || url.contains("ggpht.com")) && !url.contains("ytimg.com")
-                    } ?: false
-                    (if (isYtMusicThumb) 2 else 0) + (if (!it.album.isNullOrBlank()) 1 else 0)
-                }
-            )
-            .take(limit)
+        val finalResults = sortSongSearchResults(candidates)
         if (prefetchStreams) finalResults.take(2).forEach { prefetchStream(it.videoId) }
-        finalResults
+        SearchPage(finalResults, nextToken)
     }
+
+    suspend fun searchSongs(
+        query: String,
+        limit: Int = 30,
+        prefetchStreams: Boolean = false,
+    ): List<YouTubeMusicTrack> =
+        searchSongsPage(query = query, continuationToken = null, prefetchStreams = prefetchStreams)
+            .items
+            .take(limit)
 
     suspend fun fetchPodcastHome(): List<PodcastShelf> = withContext(Dispatchers.IO) {
         val root = podcastBrowseRoot(PODCASTS_BROWSE_ID)
@@ -1595,24 +1647,39 @@ class InnerTubeMusicApi @Inject constructor(
         parseRadioResponse(root)
     }
 
+    suspend fun searchArtistsPage(
+        query: String,
+        continuationToken: String? = null,
+    ): SearchPage<YouTubeMusicEntity> =
+        searchEntitiesPage(query, YouTubeMusicEntityKind.ARTIST, ARTIST_SEARCH_FILTER, continuationToken)
+
     suspend fun searchArtists(query: String, limit: Int = 30): List<YouTubeMusicEntity> =
-        searchEntities(query, YouTubeMusicEntityKind.ARTIST, ARTIST_SEARCH_FILTER, limit)
+        searchArtistsPage(query).items.take(limit)
 
-    suspend fun searchAlbums(query: String, limit: Int = 30): List<YouTubeMusicEntity> {
+    suspend fun searchAlbumsPage(
+        query: String,
+        continuationToken: String? = null,
+    ): SearchPage<YouTubeMusicEntity> {
+        if (!continuationToken.isNullOrBlank()) {
+            return searchEntitiesPage(query, YouTubeMusicEntityKind.ALBUM, ALBUM_SEARCH_FILTER, continuationToken)
+        }
         val trimmed = query.trim()
-        if (trimmed.isBlank()) return emptyList()
-        val direct = searchEntities(trimmed, YouTubeMusicEntityKind.ALBUM, ALBUM_SEARCH_FILTER, limit)
-        if (direct.isNotEmpty()) return direct
+        if (trimmed.isBlank()) return SearchPage(emptyList())
+        val direct = searchEntitiesPage(trimmed, YouTubeMusicEntityKind.ALBUM, ALBUM_SEARCH_FILTER, null)
+        if (direct.items.isNotEmpty()) return direct
 
-        val fallback = searchEntitiesFallback(trimmed, YouTubeMusicEntityKind.ALBUM, limit)
-        if (fallback.isNotEmpty()) return fallback
+        val fallback = searchEntitiesFallback(trimmed, YouTubeMusicEntityKind.ALBUM, 30)
+        if (fallback.isNotEmpty()) return SearchPage(fallback)
 
         if (!trimmed.lowercase().contains("album")) {
-            val albumQuery = searchEntitiesFallback("$trimmed album", YouTubeMusicEntityKind.ALBUM, limit)
-            if (albumQuery.isNotEmpty()) return albumQuery
+            val albumQuery = searchEntitiesFallback("$trimmed album", YouTubeMusicEntityKind.ALBUM, 30)
+            if (albumQuery.isNotEmpty()) return SearchPage(albumQuery)
         }
-        return emptyList()
+        return SearchPage(emptyList())
     }
+
+    suspend fun searchAlbums(query: String, limit: Int = 30): List<YouTubeMusicEntity> =
+        searchAlbumsPage(query).items.take(limit)
 
     suspend fun searchPodcasts(query: String, limit: Int = 30): List<PodcastEpisode> =
         searchPodcastEpisodes(query, limit)
@@ -2340,14 +2407,21 @@ class InnerTubeMusicApi @Inject constructor(
         return BrowseSongPages(result, token.isNullOrBlank() && result.size == songs.size)
     }
 
-    private suspend fun searchEntities(
+    private suspend fun searchEntitiesPage(
         query: String,
         kind: YouTubeMusicEntityKind,
         filter: String,
-        limit: Int,
-    ): List<YouTubeMusicEntity> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
+        continuationToken: String? = null,
+    ): SearchPage<YouTubeMusicEntity> = withContext(Dispatchers.IO) {
+        if (query.isBlank() && continuationToken.isNullOrBlank()) return@withContext SearchPage(emptyList())
         val config = getWebConfig()
+        if (!continuationToken.isNullOrBlank()) {
+            val root = runCatching { searchContinuation(continuationToken, config) }.getOrNull()
+                ?: return@withContext SearchPage(emptyList())
+            val items = parseEntityRenderers(root, kind)
+            val nextToken = genericContinuationToken(root)?.takeUnless { it == continuationToken }
+            return@withContext SearchPage(items, nextToken)
+        }
         val root = runCatching {
             post(
                 url = "$MUSIC_API/search?key=${config.apiKey}&prettyPrint=false",
@@ -2362,7 +2436,9 @@ class InnerTubeMusicApi @Inject constructor(
             )
         }.getOrNull()
         val items = root?.let { parseEntityRenderers(it, kind) }.orEmpty()
-        if (items.isNotEmpty()) return@withContext items.take(limit)
+        if (items.isNotEmpty()) {
+            return@withContext SearchPage(items, genericContinuationToken(root!!))
+        }
 
         val fallbackRoot = runCatching {
             post(
@@ -2377,13 +2453,30 @@ class InnerTubeMusicApi @Inject constructor(
                 origin = YOUTUBE_ORIGIN,
                 referer = "$YOUTUBE_ORIGIN/",
             )
-        }.getOrNull() ?: return@withContext emptyList()
-        parseEntityRenderers(fallbackRoot, kind).take(limit)
+        }.getOrNull() ?: return@withContext SearchPage(emptyList())
+        SearchPage(parseEntityRenderers(fallbackRoot, kind))
     }
 
-    suspend fun searchPlaylists(query: String, limit: Int = 30): List<YouTubePlaylistSummary> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
+    private suspend fun searchEntities(
+        query: String,
+        kind: YouTubeMusicEntityKind,
+        filter: String,
+        limit: Int,
+    ): List<YouTubeMusicEntity> = searchEntitiesPage(query, kind, filter).items.take(limit)
+
+    suspend fun searchPlaylistsPage(
+        query: String,
+        continuationToken: String? = null,
+    ): SearchPage<YouTubePlaylistSummary> = withContext(Dispatchers.IO) {
+        if (query.isBlank() && continuationToken.isNullOrBlank()) return@withContext SearchPage(emptyList())
         val config = getWebConfig()
+        if (!continuationToken.isNullOrBlank()) {
+            val root = runCatching { searchContinuation(continuationToken, config) }.getOrNull()
+                ?: return@withContext SearchPage(emptyList())
+            val items = parsePlaylistRenderers(root)
+            val nextToken = genericContinuationToken(root)?.takeUnless { it == continuationToken }
+            return@withContext SearchPage(items, nextToken)
+        }
         val root = runCatching {
             post(
                 url = "$MUSIC_API/search?key=${config.apiKey}&prettyPrint=false",
@@ -2398,7 +2491,9 @@ class InnerTubeMusicApi @Inject constructor(
             )
         }.getOrNull()
         val items = root?.let { parsePlaylistRenderers(it) }.orEmpty()
-        if (items.isNotEmpty()) return@withContext items.take(limit)
+        if (items.isNotEmpty()) {
+            return@withContext SearchPage(items, genericContinuationToken(root!!))
+        }
 
         val fallbackRoot = runCatching {
             post(
@@ -2406,7 +2501,6 @@ class InnerTubeMusicApi @Inject constructor(
                 body = buildJsonObject {
                     put("context", context("WEB", "2.20261011.05.00", null))
                     put("query", query.trim())
-                    put("params", "Eg-KAQwIABAAGAAgACgB")
                 },
                 clientName = "WEB",
                 clientVersion = "2.20261011.05.00",
@@ -2414,9 +2508,12 @@ class InnerTubeMusicApi @Inject constructor(
                 origin = YOUTUBE_ORIGIN,
                 referer = "$YOUTUBE_ORIGIN/",
             )
-        }.getOrNull() ?: return@withContext emptyList()
-        parsePlaylistRenderers(fallbackRoot).take(limit)
+        }.getOrNull() ?: return@withContext SearchPage(emptyList())
+        SearchPage(parsePlaylistRenderers(fallbackRoot))
     }
+
+    suspend fun searchPlaylists(query: String, limit: Int = 30): List<YouTubePlaylistSummary> =
+        searchPlaylistsPage(query).items.take(limit)
 
     /** Fetches rich metadata (title, artist, album, artwork) for a single YouTube video ID */
     suspend fun fetchSongDetails(videoId: String): YouTubeMusicTrack? = withContext(Dispatchers.IO) {
